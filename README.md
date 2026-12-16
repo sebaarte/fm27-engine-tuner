@@ -101,6 +101,25 @@ All 54 modifiable attributes (`15–68`) behave differently above `100` in FM 27
 - **Auto-Optimize & Safety Guards**: importing any `levers.cfg` / `.zip` / `.rfpreset.json` preserves custom mixes, applies safe `127`/`100` rules, fixes mix totals (`Ctrl+Z` once for raw import, twice to revert), and pairs with **Match-State Preview** (`Fresh 100%` / `50% Cond` / `50% + OOP`) plus a 3-point `realfootball_native` coexistence guard.
 - **macOS Apple Silicon (v2.3+)**: native GPUI + Metal 3D Sandbox using `StandaloneOSX` assets, plus `libfm27_engine_hook.dylib` with full Star Gate, Star Boost, Hero Mode, and Option C AI Role Isolation.
 
+### 6. Physical Decline & Natural Fitness (`aging.cfg`, Windows)
+
+Click **Physical decline** in the top bar to set two numbers, then **Apply**. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the mod first). The running game reloads them within about 1 s.
+
+| Setting | Range | Effect |
+|---|---|---|
+| `physical_decline_pct` | `0–300` (default `100`) | Share of the game's own physical loss that is kept. `100` = vanilla, `0` = no physical decline, `200` = twice as fast. |
+| `natural_fitness_influence_pct` | `0–100` (default `0`) | Extra weight of Natural Fitness on that loss, applied **on top of** FM's own Natural Fitness effect. Multiplier = `1 + influence × (10.5 − NF) / 9.5` (NF on the 1–20 scale). At `100`, NF 20 cancels the loss and NF 1 doubles it. |
+
+How it works:
+- FM27's daily `PERSON_PROGRESSION_MANAGER` handler goes through every person. For anyone whose **Freeze attributes** flag is not set, it calls one per-person progression routine. This is the only gameplay check of that flag.
+- The hook redirects that single call through a nearby stub (it finds the call site by signature, so no fixed address is needed). It reads the player's attribute block (`person − 0x130`: 15 positions plus 54 attributes) before and after the call.
+- It then rescales only the **decreases** of Acceleration, Strength, Stamina, Pace, Jumping Reach, Balance, Agility and Natural Fitness. Fractional losses are rounded randomly, so the average matches your setting.
+- Gains, technical and mental attributes, CA and PA are never changed.
+
+FM's own decline formula is not patched directly. It is a large routine that changes attributes through virtual calls and mixes in randomness, so the tuner scales its result instead.
+
+The log shows `Physical decline hook installed …` when the game starts, `Physical decline: X% …` on each reload, and the first 25 changed players with `before->after (game …)` values. Test it on a throwaway save.
+
 ---
 
 ## Core Engine Tuning: Attribute Curves & Cross-Attribute Mixing

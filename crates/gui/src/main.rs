@@ -69,6 +69,7 @@ mod ui_hero_toasts;
 mod ui_hero_tune_ctl;
 mod ui_kit;
 mod ui_modals;
+mod ui_aging;
 mod ui_radar_pad;
 mod ui_sandbox_banner;
 mod ui_sandbox_deck;

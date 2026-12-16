@@ -1,3 +1,4 @@
+pub mod aging;
 pub mod attrs;
 pub mod hero_file;
 pub mod hero_mode;
@@ -9,6 +10,7 @@ pub mod star_flair;
 pub mod star_flair_msg;
 pub mod vocab;
 
+pub use aging::{AGING_CFG_FILE_NAME, AgingConfig};
 pub use attrs::{
     AttrCategory, AttrMeta, Cap127Tier, ENGINE_MAX_RAW, KNOWN_ATTRS, MAX_ATTR_ID, MAX_MIX_RULES,
     MIN_ATTR_ID, PIVOT_RAW, PIVOT_TOP_RAW, attr_category, attr_en, attr_matches_query, attr_meta,

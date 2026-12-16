@@ -3,6 +3,8 @@
 use std::ffi::c_void;
 
 pub const MEM_COMMIT: u32 = 0x1000;
+pub const MEM_RESERVE: u32 = 0x2000;
+pub const MEM_FREE: u32 = 0x1_0000;
 
 pub const PAGE_NOACCESS: u32 = 0x01;
 pub const PAGE_READONLY: u32 = 0x02;
@@ -111,6 +113,14 @@ unsafe extern "system" {
         fl_new_protect: u32,
         lpfl_old_protect: *mut u32,
     ) -> i32;
+    pub fn VirtualAlloc(
+        lp_address: *mut c_void,
+        dw_size: usize,
+        fl_allocation_type: u32,
+        fl_protect: u32,
+    ) -> *mut c_void;
+    pub fn FlushInstructionCache(h_process: *mut c_void, lp_base_address: *const c_void, dw_size: usize) -> i32;
+    pub fn GetCurrentProcess() -> *mut c_void;
 }
 
 /// Returns `true` if a Win32 memory protection value permits safe reading without triggering

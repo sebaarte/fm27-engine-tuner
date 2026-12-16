@@ -351,6 +351,7 @@ mod tests {
         for modal in [
             OpenModal::Profiles,
             OpenModal::Glossary,
+            OpenModal::Aging,
             OpenModal::Summary,
             OpenModal::LanguagePicker,
             OpenModal::AddMixSource,
