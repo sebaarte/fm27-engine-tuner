@@ -94,6 +94,8 @@ pub enum EditTarget {
     HeroNote(u32),
     AnimSearch,
     SandboxSeed,
+    NewgenName(u32),
+    NewgenNum(crate::newgen_desk::NewgenField),
 }
 
 impl EditTarget {
@@ -227,6 +229,8 @@ impl EditState {
             EditTarget::ProfileName | EditTarget::ImportSaveName => Some(MAX_PROFILE_NAME_CHARS),
             EditTarget::ProfileNote => Some(MAX_PROFILE_NOTE_CHARS),
             EditTarget::SandboxSeed => Some(12),
+            EditTarget::NewgenName(_) => Some(crate::newgen_desk::MAX_TEMPLATE_NAME_CHARS),
+            EditTarget::NewgenNum(_) => Some(12),
             _ => None,
         };
         let keep_chars = self.buffer[..start].chars().count() + self.buffer[end..].chars().count();
@@ -751,6 +755,7 @@ impl TunerApp {
             ws: Workspaces {
                 hero: HeroDesk::for_game_dir(fm27_info.as_ref().map(|info| info.path.as_path())),
                 sianim_patch,
+                newgen: crate::newgen_desk::NewgenDesk::load_default(),
                 ..Workspaces::default()
             },
             focus_handle,
@@ -825,6 +830,9 @@ impl TunerApp {
         };
         if let Some(message) = startup_warn {
             app.set_toast(ToastKind::Warning, message, None, cx);
+        }
+        if let Some(w) = app.ws.newgen.load_warning.clone() {
+            app.set_toast(ToastKind::Warning, w, None, cx);
         }
         app.ws.sandbox.localize_for_lang(startup_lang);
         app.reload_heroes(cx);
@@ -1013,6 +1021,8 @@ impl TunerApp {
             EditTarget::HeroNote(uid) => self.ws.hero.note_seed(uid),
             EditTarget::AnimSearch => self.ws.anim.search_query.clone(),
             EditTarget::SandboxSeed => self.ws.sandbox.seed_input_text(),
+            EditTarget::NewgenName(id) => self.ws.newgen.template(id).and_then(|t| t.custom_name.clone()).unwrap_or_default(),
+            EditTarget::NewgenNum(f) => self.ws.newgen.format_field(f),
         };
         self.editing = Some(EditState::new(target, init));
         window.focus(&self.focus_handle);
@@ -1034,6 +1044,12 @@ impl TunerApp {
                 if crate::ws::finalize_sandbox_seed_edit(&mut self.ws.sandbox, &ed.buffer) {
                     self.mark_workbench_dirty();
                 }
+            }
+            EditTarget::NewgenName(id) => {
+                self.ws.newgen.set_name(id, &ed.buffer);
+            }
+            EditTarget::NewgenNum(f) => {
+                self.ws.newgen.commit_text(f, &ed.buffer);
             }
             _ => {}
         }
@@ -1059,6 +1075,7 @@ impl TunerApp {
             }
             EditTarget::AnimSearch => self.ws.anim.search_query = buf.to_string(),
             EditTarget::SandboxSeed => self.sync_sandbox_seed_input(buf),
+            EditTarget::NewgenName(_) | EditTarget::NewgenNum(_) => {}
         }
     }
 
@@ -1170,6 +1187,10 @@ impl TunerApp {
             }
         }
         if self.modal.is_some_and(OpenModal::holds_settings) {
+            return;
+        }
+        if ctrl && self.ws.active == crate::ws::Workspace::Newgen && (key.eq_ignore_ascii_case("z") || key.eq_ignore_ascii_case("y")) {
+            self.newgen_undo_redo(key.eq_ignore_ascii_case("y") || ev.keystroke.modifiers.shift, cx);
             return;
         }
         if ctrl && key.eq_ignore_ascii_case("z") {
