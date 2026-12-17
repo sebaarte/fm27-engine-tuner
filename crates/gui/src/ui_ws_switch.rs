@@ -9,7 +9,7 @@ pub(crate) fn workspace_stage3d_slots(ws: Workspace) -> &'static [&'static str] 
     match ws {
         Workspace::Sandbox => &["sbx-pod-vanilla", "sbx-pod-tuned"],
         Workspace::AnimLib => &["anim-solo-stage"],
-        Workspace::Attr | Workspace::Star | Workspace::Hero => &[],
+        Workspace::Attr | Workspace::Star | Workspace::Hero | Workspace::Aging => &[],
     }
 }
 
@@ -46,6 +46,11 @@ impl TunerApp {
                 self.render_anim_stage(window, cx),
                 self.render_anim_dossier(window, cx),
             ],
+            Workspace::Aging => [
+                self.render_aging_rail(cx),
+                self.render_aging_bench(cx),
+                self.render_aging_dossier(),
+            ],
         }
     }
 
@@ -63,15 +68,18 @@ impl TunerApp {
         if self.ws.active == Workspace::Hero && target != Workspace::Hero {
             self.mark_workbench_dirty();
         }
-        if matches!(target, Workspace::Attr | Workspace::Star | Workspace::Hero) {
+        if target.is_workbench() {
             self.last_workbench_ws = target;
+        }
+        if target == Workspace::Aging && self.ws.active != Workspace::Aging {
+            self.reload_aging_from_disk();
         }
         self.ws.active = target;
     }
 
-    /// Switches workspaces from `Ctrl+1..5`, exiting Free-Stage fullscreen/theater when returning to workbench tabs.
+    /// Switches workspaces from `Ctrl+1..6`, exiting Free-Stage fullscreen/theater when returning to workbench tabs.
     pub(crate) fn switch_workspace_from_shortcut(&mut self, target: Workspace, window: &mut Window) {
-        let workbench = matches!(target, Workspace::Attr | Workspace::Star | Workspace::Hero);
+        let workbench = target.is_workbench();
         if window.is_fullscreen() && (workbench || self.ws.active != target) {
             window.toggle_fullscreen();
         }

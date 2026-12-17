@@ -101,9 +101,9 @@ All 54 modifiable attributes (`15–68`) behave differently above `100` in FM 27
 - **Auto-Optimize & Safety Guards**: importing any `levers.cfg` / `.zip` / `.rfpreset.json` preserves custom mixes, applies safe `127`/`100` rules, fixes mix totals (`Ctrl+Z` once for raw import, twice to revert), and pairs with **Match-State Preview** (`Fresh 100%` / `50% Cond` / `50% + OOP`) plus a 3-point `realfootball_native` coexistence guard.
 - **macOS Apple Silicon (v2.3+)**: native GPUI + Metal 3D Sandbox using `StandaloneOSX` assets, plus `libfm27_engine_hook.dylib` with full Star Gate, Star Boost, Hero Mode, and Option C AI Role Isolation.
 
-### 6. Physical Decline & Natural Fitness (`aging.cfg`, Windows)
+### 6. Physical Decline & Natural Fitness (`Ctrl+6`, `aging.cfg`, Windows)
 
-Click **Physical decline** in the top bar to set two numbers, then **Apply**. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the mod first). The running game reloads them within about 1 s.
+Open the **Aging** tab (`Ctrl+6`), set the two numbers or pick a preset, then **Apply to game**. The curve shows, for each Natural Fitness value (1–20), the share of FM's own physical loss a player keeps: the dashed line is vanilla (100%), the blue area slower decline, the orange area faster decline, and the purple dotted line the file currently deployed when it differs from your edits. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the mod first). The running game reloads them within about 1 s.
 
 | Setting | Range | Effect |
 |---|---|---|

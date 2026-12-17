@@ -496,7 +496,6 @@ fn comparator_anchor_header_merged(
 pub enum OpenModal {
     Profiles,
     Glossary,
-    Aging,
     Summary,
     LanguagePicker,
     DeployConfirm(MatchScope),
@@ -590,6 +589,8 @@ pub struct TunerApp {
     pub(crate) modal: Option<OpenModal>,
     pub(crate) aging_draft: fm27_tuner_core::AgingConfig,
     pub(crate) aging_on_disk: Option<fm27_tuner_core::AgingConfig>,
+    pub(crate) aging_probe_nf: u8,
+    pub(crate) aging_read_error: Option<String>,
     pub(crate) sianim_prompt: crate::ui_sianim_prompt::SianimPromptState,
     pub(crate) hover_tip: Option<&'static str>,
     pub(crate) cursor_pos: (f32, f32),
@@ -799,6 +800,8 @@ impl TunerApp {
             modal: None,
             aging_draft: fm27_tuner_core::AgingConfig::default(),
             aging_on_disk: None,
+            aging_probe_nf: 10,
+            aging_read_error: None,
             sianim_prompt: crate::ui_sianim_prompt::SianimPromptState::new(settings.sianim_prompt_dismissed),
             hover_tip: None,
             cursor_pos: (init_w * 0.5, init_h * 0.5),
@@ -3130,35 +3133,6 @@ impl TunerApp {
                                             .child("?"),
                                     )
                                     .child(self.t("解說字典", "解说字典", "Glossary", "용어 사전", "用語辞典")),
-                            )
-                            .child(
-                                div()
-                                    .id("tb-aging")
-                                    .min_h(u(28.))
-                                    .py(u(3.))
-                                    .px(u(8.))
-                                    .rounded(u(7.))
-                                    .bg(c(if self.modal == Some(OpenModal::Aging) {
-                                        tok::PRIMARY_SOFT
-                                    } else {
-                                        tok::SURFACE
-                                    }))
-                                    .border_1()
-                                    .border_color(c(if self.modal == Some(OpenModal::Aging) {
-                                        tok::PRIMARY
-                                    } else {
-                                        tok::LINE_STRONG
-                                    }))
-                                    .hover(|s| s.border_color(c(tok::PRIMARY)))
-                                    .text_size(u(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(tok::INK))
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(|this, _, _, cx| this.action_toggle_aging(cx)))
-                                    .child(self.t("體能衰退", "体能衰退", "Physical decline", "신체 쇠퇴", "フィジカルの衰え")),
                             )
                             .child(self.render_summary_pill(cx)),
                     ),

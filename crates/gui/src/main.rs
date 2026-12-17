@@ -70,6 +70,7 @@ mod ui_hero_tune_ctl;
 mod ui_kit;
 mod ui_modals;
 mod ui_aging;
+mod aging_chart;
 mod ui_radar_pad;
 mod ui_sandbox_banner;
 mod ui_sandbox_deck;

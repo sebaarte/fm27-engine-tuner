@@ -55,7 +55,6 @@ impl TunerApp {
             match modal {
                 OpenModal::Profiles => out.push(self.render_profiles_popover(cx)),
                 OpenModal::Glossary => out.push(self.render_glossary_popover(cx)),
-                OpenModal::Aging => out.push(self.render_aging_popover(cx)),
                 OpenModal::Summary => out.push(self.render_summary_popover(cx)),
                 OpenModal::LanguagePicker => out.push(self.render_lang_popover(cx)),
                 OpenModal::ZoomPopover => out.push(self.render_zoom_popover(cx)),
@@ -2652,7 +2651,7 @@ impl TunerApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_close_x(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_close_x(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(id)
             .w(u(26.))
