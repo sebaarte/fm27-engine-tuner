@@ -18,6 +18,7 @@ pub(crate) fn nav_tab_label(target: Workspace, lang: Lang) -> &'static str {
         Workspace::Aging => pick(lang, "衰退", "衰退", "Aging", "노화", "衰え"),
         Workspace::Newgen => pick(lang, "新生球員", "新生球员", "Newgens", "유망주 생성", "ニューゲン"),
         Workspace::Market => pick(lang, "市場身價", "市场身价", "Market Value", "시장 가치", "市場価値"),
+        Workspace::Roles => pick(lang, "角色", "角色", "Roles", "역할", "役割"),
     }
 }
 
@@ -70,7 +71,7 @@ impl TunerApp {
             .gap(u(2.))
             .children(Workspace::ALL.into_iter().map(|target| {
                 let view = self.nav_tab_view(target);
-                self.render_nav_tab(view, logical_w < 1200., cx)
+                self.render_nav_tab(view, logical_w < 1360., cx)
             }));
         div()
             .flex_none()
@@ -282,6 +283,10 @@ impl TunerApp {
                 let (dots, detail) = self.market_status();
                 NavTabView { target, label, dots, badge: None, tip: format!("{label} · {shortcut} · {detail}") }
             }
+            Workspace::Roles => {
+                let (dots, detail) = self.roles_status();
+                NavTabView { target, label, dots, badge: None, tip: format!("{label} · {shortcut} · {detail}") }
+            }
         }
     }
 
@@ -408,11 +413,11 @@ mod tests {
     #[test]
     fn nav_labels_match_spec_across_five_languages() {
         let expected = [
-            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫", "衰退", "新生球員", "市場身價"]),
-            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库", "衰退", "新生球员", "市场身价"]),
-            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library", "Aging", "Newgens", "Market Value"]),
-            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리", "노화", "유망주 생성", "시장 가치"]),
-            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ", "衰え", "ニューゲン", "市場価値"]),
+            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫", "衰退", "新生球員", "市場身價", "角色"]),
+            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库", "衰退", "新生球员", "市场身价", "角色"]),
+            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library", "Aging", "Newgens", "Market Value", "Roles"]),
+            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리", "노화", "유망주 생성", "시장 가치", "역할"]),
+            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ", "衰え", "ニューゲン", "市場価値", "役割"]),
         ];
         for (lang, row) in expected {
             for (ws, label) in Workspace::ALL.into_iter().zip(row) {

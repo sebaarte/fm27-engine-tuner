@@ -211,6 +211,22 @@ The preview uses [four example local prices from FM-Arena](https://fm-arena.com/
 
 ---
 
+### 9. Roles (`Ctrl+9`, FM 27.2.1, Windows x64)
+
+**Roles** configures [ANSUiT’s Realistic Roles](https://sortitoutsi.net/content/82345/realistic-roles-revamped-in-possession-player-positioning-for-every-role) for **all full-detail matches**, independently of the tuner’s *Watched Only* setting and AI role isolation. The tuner does not install or bundle these plugins. Install BepInEx 6 (IL2CPP) and copy the `RealisticRoles` folder from `RealisticRoles1.0.zip` to `BepInEx/plugins/`. The DLL in that archive identifies itself as **2.0.2**. The tab allows preview without the plugin and checks the installed DLL against the supplied build before writing.
+
+Select **Realistic Roles** to restore the mod’s gameplay defaults, or **Original FM** to disable it without resetting your adjustments. Use **Save roles & False Nine**, then restart FM27. The global **Apply to FM27** button does not save this tab.
+
+| Controls | File under `BepInEx/config/` |
+|---|---|
+| 39 role strengths (0% = FM, 100% = full adjustment), movement, player traits and passing | `com.ansuit.realisticroles.cfg` |
+| The 40th role, **False Nine**: enable separately, set dropping depth, roaming, runs and passing preference | `com.ansuit.false9ballmagnet.cfg` |
+| Optional **Realistic Long Shots 1.0.0**: restrict lobs beyond 35 m by default, except when the keeper is far out | `com.ansuit.realisticlongshots.cfg` |
+
+Install the `RealisticLongShots` folder only if wanted. **Save lob settings** is independent: neither role preset touches this plugin. If a file changes externally, **Discard edits & reload** reads the latest settings from disk.
+
+---
+
 ## Core Engine Tuning: Attribute Curves & Cross-Attribute Mixing
 
 Vanilla FM27 flattens technical and mental separation through three stacked mechanics:

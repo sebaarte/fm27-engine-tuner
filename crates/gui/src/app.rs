@@ -1387,6 +1387,9 @@ impl TunerApp {
         if previous != new_lang {
             self.ws.sandbox.localize_for_lang(new_lang);
             if self.ws.sandbox.run.initialized { self.sandbox_refresh_all(cx); }
+            if self.ws.active == crate::ws::Workspace::Roles {
+                self.reload_roles(false);
+            }
         }
         self.modal = None;
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
@@ -2166,6 +2169,7 @@ impl TunerApp {
         sync_deploy_modal_scope(&mut self.modal, prev_scope, self.config.scope);
         self.fm27_info = Some(info);
         self.reload_market();
+        self.reload_roles(false);
         self.reload_heroes(cx);
         self.ws.anim.deploy.opt_in = false;
         self.ws.anim.deploy.disarm_revert();

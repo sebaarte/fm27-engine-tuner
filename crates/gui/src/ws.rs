@@ -2,6 +2,7 @@ use crate::anim_desk::AnimDesk;
 use crate::compare_desk::CompareDesk;
 use crate::hero_desk::HeroDesk;
 use crate::newgen_desk::NewgenDesk;
+use crate::roles::RolesDesk;
 use crate::sandbox_desk::SandboxDesk;
 use crate::stage3d_host::Stage3dHost;
 use crate::star_desk::StarDesk;
@@ -17,7 +18,7 @@ pub fn setting_change_count(a: &LeverConfig, b: &LeverConfig) -> usize {
     usize::from(a.scope != b.scope) + star_change_count(&a.star_flair, &b.star_flair)
 }
 
-/// Workspaces in top navigation and Ctrl+1..8 shortcut order.
+/// Workspaces in top navigation and Ctrl+1..9 shortcut order.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Workspace {
     #[default]
@@ -29,11 +30,12 @@ pub enum Workspace {
     Aging,
     Newgen,
     Market,
+    Roles,
 }
 
 impl Workspace {
     /// Destinations in keyboard shortcut order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Attr,
         Self::Star,
         Self::Hero,
@@ -42,9 +44,10 @@ impl Workspace {
         Self::Aging,
         Self::Newgen,
         Self::Market,
+        Self::Roles,
     ];
 
-    /// Resolves the exact Ctrl+1 through Ctrl+8 shortcuts.
+    /// Resolves the exact Ctrl+1 through Ctrl+9 shortcuts.
     pub fn from_ctrl_digit(key: &str) -> Option<Self> {
         match key {
             "1" => Some(Self::Attr),
@@ -55,11 +58,12 @@ impl Workspace {
             "6" => Some(Self::Aging),
             "7" => Some(Self::Newgen),
             "8" => Some(Self::Market),
+            "9" => Some(Self::Roles),
             _ => None,
         }
     }
 
-    /// 1-based Ctrl shortcut digit (`1..=8`).
+    /// 1-based Ctrl shortcut digit (`1..=9`).
     pub fn ctrl_digit(self) -> u8 {
         match self {
             Self::Attr => 1,
@@ -70,6 +74,7 @@ impl Workspace {
             Self::Aging => 6,
             Self::Newgen => 7,
             Self::Market => 8,
+            Self::Roles => 9,
         }
     }
 
@@ -90,6 +95,7 @@ pub struct Workspaces {
     pub anim: AnimDesk,
     pub newgen: NewgenDesk,
     pub market: MarketDesk,
+    pub roles: RolesDesk,
     pub stage3d: Rc<RefCell<Stage3dHost>>,
     pub sianim_patch: SianimPatchConfig,
     pub hold_gen: u64,
@@ -156,6 +162,7 @@ mod tests {
                 Workspace::Aging,
                 Workspace::Newgen,
                 Workspace::Market,
+                Workspace::Roles,
             ]
         );
         let cell = CellRef {
@@ -173,13 +180,13 @@ mod tests {
             ("6", Workspace::Aging),
             ("7", Workspace::Newgen),
             ("8", Workspace::Market),
+            ("9", Workspace::Roles),
         ] {
             ws.active = Workspace::from_ctrl_digit(digit).unwrap();
             assert_eq!(ws.active, workspace);
             assert_eq!(workspace.ctrl_digit().to_string(), digit);
         }
         assert_eq!(Workspace::from_ctrl_digit("0"), None);
-        assert_eq!(Workspace::from_ctrl_digit("9"), None);
         assert_eq!(Workspace::from_ctrl_digit("12"), None);
         assert_eq!(ws.star.selected(), Some(cell));
         assert_eq!(ws.star.draft_text(cell), Some("210"));
