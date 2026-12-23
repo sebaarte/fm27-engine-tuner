@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+pub mod elite;
+
 /// First attribute slot of the 69-byte generation block (`15..=68`).
 pub const NEWGEN_ATTR_FIRST: i32 = 15;
 /// Number of attribute multipliers per template (`15..=68`).
@@ -20,7 +22,8 @@ pub const DEPLOYED_NEWGEN_TEMPLATES_FILE: &str = "newgen_templates.csv";
 pub const MAX_DEPLOYED_NEWGEN_TEMPLATES: usize = 4096;
 pub const MAX_DEPLOYED_NEWGEN_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Position category byte at template `+0x124`.
+/// The first ten categories are native. Sided entries must be folded with `index()`
+/// before writing the category byte at template `+0x124`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PosCategory {
     Gk = 0,
@@ -33,6 +36,14 @@ pub enum PosCategory {
     Wing = 7,
     Striker = 8,
     WingBack = 9,
+    Dl,
+    Dr,
+    Aml,
+    Amr,
+    Wbl,
+    Wbr,
+    Ml,
+    Mr,
 }
 
 impl PosCategory {
@@ -49,6 +60,38 @@ impl PosCategory {
         Self::WingBack,
     ];
 
+    pub const EDITABLE: [Self; 13] = [
+        Self::Gk, Self::Dl, Self::CentreBack, Self::Dr, Self::Wbl, Self::Wbr,
+        Self::DefMid, Self::CentralMid, Self::WideMid, Self::Aml, Self::AttMid, Self::Amr, Self::Striker,
+    ];
+
+    /// Primary position slots in the 69-byte generation block. Slot 1 is unused.
+    pub const POSITIONS: [(Self, usize); 14] = [
+        (Self::Gk, 0), (Self::Dl, 2), (Self::CentreBack, 3), (Self::Dr, 4),
+        (Self::Wbl, 13), (Self::Wbr, 14), (Self::DefMid, 5),
+        (Self::Ml, 6), (Self::CentralMid, 7), (Self::Mr, 8),
+        (Self::Aml, 9), (Self::AttMid, 10), (Self::Amr, 11), (Self::Striker, 12),
+    ];
+
+    pub fn native(self) -> Self {
+        match self {
+            Self::Dl | Self::Dr => Self::FullBack,
+            Self::Aml | Self::Amr => Self::Wing,
+            Self::Wbl | Self::Wbr => Self::WingBack,
+            Self::Ml | Self::Mr => Self::WideMid,
+            other => other,
+        }
+    }
+
+    pub fn sides(self) -> Option<[Self; 2]> {
+        match self {
+            Self::FullBack => Some([Self::Dl, Self::Dr]),
+            Self::Wing => Some([Self::Aml, Self::Amr]),
+            Self::WingBack => Some([Self::Wbl, Self::Wbr]),
+            _ => None,
+        }
+    }
+
     /// Position codes used by the template CSV export.
     pub fn code(self) -> &'static str {
         match self {
@@ -62,11 +105,19 @@ impl PosCategory {
             Self::Wing => "AML/AMR",
             Self::Striker => "ST",
             Self::WingBack => "WBL/WBR",
+            Self::Dl => "DL",
+            Self::Dr => "DR",
+            Self::Aml => "AML",
+            Self::Amr => "AMR",
+            Self::Wbl => "WBL",
+            Self::Wbr => "WBR",
+            Self::Ml => "ML",
+            Self::Mr => "MR",
         }
     }
 
     pub fn index(self) -> u8 {
-        self as u8
+        self.native() as u8
     }
 
     pub fn from_index(i: u8) -> Option<Self> {
@@ -78,7 +129,7 @@ impl PosCategory {
         if let Ok(i) = t.parse::<u8>() {
             return Self::from_index(i);
         }
-        Self::ALL.into_iter().find(|c| c.code().eq_ignore_ascii_case(t))
+        Self::ALL.into_iter().chain(Self::EDITABLE).find(|c| c.code().eq_ignore_ascii_case(t))
     }
 }
 
@@ -143,22 +194,103 @@ fn parse_num(raw: &str) -> Option<f64> {
 ///
 /// Columns are matched by header name, so order is free; decimals may use `,` or `.`.
 pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
-    parse_templates(text, false)
+    parse_templates(deployment_parts(text)?.1, false)
+}
+
+pub type FootRules = BTreeMap<PosCategory, u8>;
+
+/// Only these generation settings, not the simulation constants, travel to FM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewgenRules {
+    pub left_foot_pct: FootRules,
+    pub elite_weak_foot: bool,
+    pub elite_both_wings: bool,
+    pub elite_atypical: bool,
+}
+
+impl NewgenRules {
+    pub fn is_empty(&self) -> bool {
+        !self.elite_atypical && !self.has_finalizer_rules()
+    }
+
+    pub fn has_finalizer_rules(&self) -> bool {
+        !self.left_foot_pct.is_empty() || self.elite_weak_foot || self.elite_both_wings
+    }
+
+    fn serialize(&self, prefix: &str) -> String {
+        let mut out = String::new();
+        if self.elite_weak_foot {
+            out.push_str(&format!("{prefix}elite_weak_foot = 1\n"));
+        }
+        if self.elite_both_wings {
+            out.push_str(&format!("{prefix}elite_both_wings = 1\n"));
+        }
+        if self.elite_atypical {
+            out.push_str(&format!("{prefix}elite_atypical = 1\n"));
+        }
+        for (pos, pct) in &self.left_foot_pct {
+            out.push_str(&format!("{prefix}left_foot_pct.{} = {pct}\n", pos.code()));
+        }
+        out
+    }
+}
+
+fn foot_rule(key: &str, value: &str) -> Result<(PosCategory, u8), String> {
+    let position = key.strip_prefix("left_foot_pct.")
+        .and_then(|code| PosCategory::POSITIONS.iter().find(|(p, _)| p.code() == code))
+        .map(|&(p, _)| p)
+        .ok_or_else(|| format!("invalid preferred-foot position: {key}"))?;
+    let pct = value.parse::<u8>().ok().filter(|&v| v <= 100)
+        .ok_or_else(|| format!("invalid percentage for {key}: {value}"))?;
+    Ok((position, pct))
+}
+
+/// Keep deployment atomic, including when a rule is removed or the table is empty.
+pub fn serialize_deployment(templates: &[NewgenTemplate], rules: &NewgenRules, lang: crate::Lang) -> String {
+    rules.serialize("# ") + &serialize_templates_csv(templates, lang)
+}
+
+fn deployment_parts(text: &str) -> Result<(NewgenRules, &str), String> {
+    let mut csv = text.trim_start_matches('\u{feff}');
+    let mut rules = NewgenRules::default();
+    while let Some(rest) = csv.strip_prefix("# ") {
+        let (line, next) = rest.split_once('\n').ok_or("missing Newgens template table")?;
+        let (k, v) = line.split_once('=').ok_or("malformed Newgens rule")?;
+        match (k.trim(), v.trim()) {
+            ("elite_weak_foot", "1") if !rules.elite_weak_foot => rules.elite_weak_foot = true,
+            ("elite_both_wings", "1") if !rules.elite_both_wings => rules.elite_both_wings = true,
+            ("elite_atypical", "1") if !rules.elite_atypical => rules.elite_atypical = true,
+            ("elite_weak_foot" | "elite_both_wings" | "elite_atypical", _) => return Err(format!("invalid or duplicate Newgens rule: {line}")),
+            (key, value) => {
+                let (pos, pct) = foot_rule(key, value)?;
+                if rules.left_foot_pct.insert(pos, pct).is_some() {
+                    return Err(format!("duplicate preferred-foot rule for {}", pos.code()));
+                }
+            }
+        }
+        csv = next;
+    }
+    Ok((rules, csv))
 }
 
 /// Rejects malformed deployment data instead of repairing IDs or clamping values.
 pub fn parse_deployed_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
+    parse_deployment(text).map(|(templates, _)| templates)
+}
+
+pub fn parse_deployment(text: &str) -> Result<(Vec<NewgenTemplate>, NewgenRules), String> {
     if text.len() as u64 > MAX_DEPLOYED_NEWGEN_BYTES {
         return Err("Newgens deployment exceeds the file size limit".into());
     }
-    let templates = parse_templates(text, true)?;
+    let (rules, csv) = deployment_parts(text)?;
+    let templates = parse_templates(csv, true)?;
     let vanilla = vanilla_templates();
     for t in &templates {
-        if !vanilla.iter().any(|v| v.category == t.category && v.role == t.role) {
+        if !vanilla.iter().any(|v| v.category == t.category.native() && v.role == t.role) {
             return Err(format!("template #{}: unsupported role {} for {}", t.id, t.role, t.category.code()));
         }
     }
-    Ok(templates)
+    Ok((templates, rules))
 }
 
 fn parse_templates(text: &str, strict: bool) -> Result<Vec<NewgenTemplate>, String> {
@@ -295,10 +427,41 @@ pub fn vanilla_templates() -> Vec<NewgenTemplate> {
     parse_templates_csv(VANILLA_TEMPLATES_CSV).expect("embedded vanilla newgen table must parse")
 }
 
+/// Reserve a stable partner ID for each vanilla row, below the editor's 10,000+ IDs.
+pub fn right_template_id(id: u32) -> u32 {
+    id.wrapping_add(MAX_DEPLOYED_NEWGEN_TEMPLATES as u32)
+}
+
+/// Expand legacy shared pools once. Keep both copies in the same draw order and
+/// never reuse an ID already assigned by an imported CSV.
+pub fn split_templates(templates: Vec<NewgenTemplate>) -> Vec<NewgenTemplate> {
+    let mut ids: std::collections::HashSet<_> = templates.iter().map(|t| t.id).collect();
+    let mut fresh = 10_000;
+    let mut out = Vec::with_capacity(templates.len());
+    for mut t in templates {
+        if let Some([left, right]) = t.category.sides() {
+            t.category = left;
+            let mut id = right_template_id(t.id);
+            if !ids.insert(id) {
+                while !ids.insert(fresh) {
+                    fresh += 1;
+                }
+                id = fresh;
+            }
+            let other = NewgenTemplate { id, category: right, ..t.clone() };
+            out.push(t);
+            out.push(other);
+        } else {
+            out.push(t);
+        }
+    }
+    out
+}
+
 /// Role keys in first-seen order for one category (vanilla roles are the canonical set).
 pub fn roles_in_category(templates: &[NewgenTemplate], cat: PosCategory) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for t in templates.iter().filter(|t| t.category == cat) {
+    for t in templates.iter().filter(|t| t.category.native() == cat.native()) {
         if !out.contains(&t.role) {
             out.push(t.role.clone());
         }
@@ -340,7 +503,7 @@ impl RoleDraw {
 /// Weighted role distribution, re-running without the zone filter when no template matches.
 pub fn role_draw(templates: &[NewgenTemplate], q: SelectionQuery<'_>) -> RoleDraw {
     let base = |t: &&NewgenTemplate| {
-        q.categories.contains(&t.category)
+        q.categories.iter().any(|c| *c == t.category || c.native() == t.category)
             && q.size_class.is_none_or(|s| t.size_class == s)
             && q.group.is_none_or(|g| t.dominant_group == g)
             && t.weight > 0
@@ -501,6 +664,7 @@ pub const DEFAULT_FULLBACK_SWAP_ROLES: [&str; 1] = ["InsideWingBack"];
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewgenParams {
     values: BTreeMap<&'static str, f64>,
+    pub rules: NewgenRules,
     /// Roles that swap the feet of a winger whose strong foot is on the wing side (inverted winger).
     pub wing_swap_roles: Vec<String>,
     /// Roles that swap the feet of a full-back whose strong foot is on its side (inverted full-back).
@@ -511,6 +675,7 @@ impl Default for NewgenParams {
     fn default() -> Self {
         Self {
             values: ParamKey::ALL.iter().map(|k| (k.spec().cfg_name, k.spec().default)).collect(),
+            rules: NewgenRules::default(),
             wing_swap_roles: DEFAULT_WING_SWAP_ROLES.map(str::to_owned).to_vec(),
             fullback_swap_roles: DEFAULT_FULLBACK_SWAP_ROLES.map(str::to_owned).to_vec(),
         }
@@ -543,6 +708,10 @@ impl NewgenParams {
     /// Number of constants and role lists that differ from `other`.
     pub fn diff_count(&self, other: &Self) -> usize {
         ParamKey::ALL.iter().filter(|k| !self.same_as(other, **k)).count()
+            + PosCategory::POSITIONS.iter().filter(|(pos, _)| self.rules.left_foot_pct.get(pos) != other.rules.left_foot_pct.get(pos)).count()
+            + usize::from(self.rules.elite_weak_foot != other.rules.elite_weak_foot)
+            + usize::from(self.rules.elite_both_wings != other.rules.elite_both_wings)
+            + usize::from(self.rules.elite_atypical != other.rules.elite_atypical)
             + usize::from(!same_role_set(&self.wing_swap_roles, &other.wing_swap_roles))
             + usize::from(!same_role_set(&self.fullback_swap_roles, &other.fullback_swap_roles))
     }
@@ -597,6 +766,7 @@ impl NewgenParams {
         }
         out.push_str(&format!("wing_swap_roles = {}\n", self.wing_swap_roles.join(",")));
         out.push_str(&format!("fullback_swap_roles = {}\n", self.fullback_swap_roles.join(",")));
+        out.push_str(&self.rules.serialize(""));
         out
     }
 
@@ -614,6 +784,14 @@ impl NewgenParams {
             match k {
                 "wing_swap_roles" => p.wing_swap_roles = roles(),
                 "fullback_swap_roles" => p.fullback_swap_roles = roles(),
+                "elite_weak_foot" => p.rules.elite_weak_foot = v == "1",
+                "elite_both_wings" => p.rules.elite_both_wings = v == "1",
+                "elite_atypical" => p.rules.elite_atypical = v == "1",
+                _ if k.starts_with("left_foot_pct.") => {
+                    if let Ok((pos, pct)) = foot_rule(k, v) {
+                        p.rules.left_foot_pct.insert(pos, pct);
+                    }
+                }
                 _ => {
                     if let (Some(key), Some(val)) = (ParamKey::ALL.iter().find(|x| x.spec().cfg_name == k), parse_num(v)) {
                         p.set(*key, val);
@@ -652,11 +830,11 @@ pub enum ParamIssue {
 pub fn amr_role_draw(templates: &[NewgenTemplate], params: &NewgenParams, region: Option<i32>, size_class: Option<u8>) -> RoleDraw {
     use PosCategory::*;
     let outcomes: [(f64, &[PosCategory]); 5] = [
-        (params.get(ParamKey::AmrToAml), &[Wing]),
-        (params.get(ParamKey::AmrToMr), &[Wing, WideMid]),
-        (params.get(ParamKey::AmrToWbr), &[Wing, WingBack]),
-        (params.get(ParamKey::AmrToAmc), &[Wing, AttMid]),
-        (params.cascade_none_pct(ParamGroup::AmrCascade).max(0.0), &[Wing]),
+        (params.get(ParamKey::AmrToAml), &[Amr]),
+        (params.get(ParamKey::AmrToMr), &[Amr, WideMid]),
+        (params.get(ParamKey::AmrToWbr), &[Amr, Wbr]),
+        (params.get(ParamKey::AmrToAmc), &[Amr, AttMid]),
+        (params.cascade_none_pct(ParamGroup::AmrCascade).max(0.0), &[Amr]),
     ];
     let total_p: f64 = outcomes.iter().map(|o| o.0).sum();
     let mut mix: Vec<(String, f64)> = Vec::new();
@@ -685,6 +863,9 @@ pub fn amr_role_draw(templates: &[NewgenTemplate], params: &NewgenParams, region
 
 /// Final probability that a primary AMR newgen ends up left-footed (§1.1).
 pub fn amr_left_foot_probability(templates: &[NewgenTemplate], params: &NewgenParams, region: Option<i32>, size_class: Option<u8>) -> f64 {
+    if let Some(&pct) = params.rules.left_foot_pct.get(&PosCategory::Amr) {
+        return f64::from(pct) / 100.0;
+    }
     let p0 = params.get(ParamKey::LeftFootRightSide) / 100.0;
     let draw = amr_role_draw(templates, params, region, size_class);
     let swap: f64 = params.wing_swap_roles.iter().map(|r| draw.share_of(r)).sum();
@@ -813,6 +994,54 @@ mod tests {
         let mut no_swap = p.clone();
         no_swap.wing_swap_roles.clear();
         assert!(close(amr_left_foot_probability(&t, &no_swap, Some(765), Some(1)), 1.0 / 35.0, 1e-9));
+    }
+
+    #[test]
+    fn newgen_split_preserves_draws_and_isolates_right_wing_from_left() {
+        let vanilla = vanilla_templates();
+        let mut t = split_templates(vanilla.clone());
+        assert_eq!(split_templates(t.clone()), t);
+        let params = NewgenParams::default();
+        let baseline = amr_role_draw(&vanilla, &params, Some(765), Some(1));
+        assert_eq!(amr_role_draw(&t, &params, Some(765), Some(1)), baseline);
+        for cat in [PosCategory::FullBack, PosCategory::Wing, PosCategory::WingBack] {
+            let draw = |rows: &[NewgenTemplate], c| role_draw(rows, SelectionQuery {
+                categories: &[c], region: None, size_class: None, group: None,
+            });
+            let [left, right] = cat.sides().unwrap();
+            assert_eq!(draw(&t, left), draw(&vanilla, cat));
+            assert_eq!(draw(&t, right), draw(&vanilla, cat));
+            for row in t.iter_mut().filter(|row| row.category == left) {
+                row.weight = 0;
+            }
+            assert!(draw(&t, left).roles.is_empty());
+            assert_eq!(draw(&t, right), draw(&vanilla, cat));
+        }
+        assert_eq!(amr_role_draw(&t, &params, Some(765), Some(1)), baseline);
+    }
+
+    #[test]
+    fn newgen_deployment_round_trips_only_supported_rules_and_rejects_ambiguous_input() {
+        let mut params = NewgenParams::default();
+        params.rules.left_foot_pct.extend([(PosCategory::Aml, 0), (PosCategory::Amr, 100), (PosCategory::Wbl, 37)]);
+        params.rules.elite_weak_foot = true;
+        params.rules.elite_both_wings = true;
+        params.rules.elite_atypical = true;
+        params.set(ParamKey::WeakBase1, 7.0);
+        let t = split_templates(vanilla_templates());
+        let csv = serialize_deployment(&t, &params.rules, crate::Lang::En);
+        assert!(!csv.contains("weak_foot_k_elite"));
+        assert_eq!(parse_deployment(&csv).unwrap(), (t.clone(), params.rules.clone()));
+        assert_eq!(parse_templates_csv(&csv).unwrap(), t);
+        assert_eq!(amr_left_foot_probability(&t, &params, Some(765), Some(2)), 1.0);
+        assert_eq!(NewgenParams::parse(&params.serialize()), params);
+        for bad in ["AMR = 25", "AML/AMR = 20", "DC = 101", "GK = -1", "ST = 2.5"] {
+            assert!(parse_deployment(&format!("# left_foot_pct.{bad}\n{csv}")).is_err());
+        }
+        for bad in ["elite_weak_foot = 1", "elite_both_wings = 1", "elite_atypical = 1", "elite_weak_foot = 2", "elite_both_wings = yes", "elite_atypical = 0"] {
+            assert!(parse_deployment(&format!("# {bad}\n{csv}")).is_err());
+        }
+        assert!(parse_deployment(VANILLA_TEMPLATES_CSV).unwrap().1.is_empty());
     }
 
     #[test]

@@ -201,54 +201,6 @@ fn executable_sections(base: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Reserves a page within ±2 GiB of `near` (a `call rel32` can only reach that far).
-#[cfg(windows)]
-fn alloc_near(near: usize) -> Option<usize> {
-    use crate::win32::{MEM_COMMIT, MEM_FREE, MEM_RESERVE, MemoryBasicInformation, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualQuery};
-    const GRAN: usize = 0x1_0000;
-    const REACH: usize = 0x7FF0_0000;
-    let lo = near.saturating_sub(REACH);
-    let hi = near.saturating_add(REACH);
-    let mut addr = lo.next_multiple_of(GRAN);
-    while addr < hi {
-        let mut mbi = MemoryBasicInformation::default();
-        let ok = unsafe { VirtualQuery(addr as *const _, &mut mbi, size_of::<MemoryBasicInformation>()) };
-        if ok == 0 || mbi.region_size == 0 {
-            addr += GRAN;
-            continue;
-        }
-        let region_end = mbi.base_address as usize + mbi.region_size;
-        if mbi.state == MEM_FREE && region_end.saturating_sub(addr) >= GRAN {
-            let p = unsafe { VirtualAlloc(addr as *mut _, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) };
-            if !p.is_null() {
-                return Some(p as usize);
-            }
-        }
-        addr = region_end.max(addr + GRAN).next_multiple_of(GRAN);
-    }
-    None
-}
-
-/// Builds a rel32-reachable `jmp [rip+0]; dq target` and seals the page as RX.
-#[cfg(windows)]
-pub(crate) fn near_jump_stub(call: usize, target: usize) -> Result<usize, String> {
-    use crate::win32::{FlushInstructionCache, GetCurrentProcess, PAGE_EXECUTE_READ, VirtualFree, VirtualProtect};
-    let stub = alloc_near(call).ok_or("no free page within ±2 GiB of the call")?;
-    let mut code = [0xFFu8, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    code[6..].copy_from_slice(&target.to_le_bytes());
-    let mut old = 0u32;
-    unsafe {
-        std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len());
-        if VirtualProtect(stub as *mut _, 0x1000, PAGE_EXECUTE_READ, &mut old) == 0
-            || FlushInstructionCache(GetCurrentProcess(), stub as *const _, code.len()) == 0
-        {
-            VirtualFree(stub as *mut _, 0, 0x8000);
-            return Err("could not prepare executable jump stub".into());
-        }
-    }
-    Ok(stub)
-}
-
 /// Locates the unique call site in `game_plugin` and retargets it to [`progression_wrapper`].
 ///
 /// # Safety
@@ -270,7 +222,7 @@ pub unsafe fn install(module_base: usize) -> Result<(), String> {
     if !crate::win32::is_address_executable(orig) {
         return Err(format!("progression routine {orig:#x} is not executable"));
     }
-    let stub = near_jump_stub(call, progression_wrapper as *const () as usize)?;
+    let stub = crate::hook::patch::near_jump_stub(call, progression_wrapper as *const () as usize)?;
     let new_rel = i32::try_from(stub as isize - (call as isize + 5)).map_err(|_| "stub out of rel32 reach")?;
     let mut old = 0u32;
 
@@ -322,7 +274,7 @@ mod tests {
             person as usize + flag as usize
         }
         let here = target as *const () as usize;
-        let stub = near_jump_stub(here, here).expect("near page");
+        let stub = crate::hook::patch::near_jump_stub(here, here).expect("near page");
         assert!(i32::try_from(stub as isize - here as isize).is_ok());
         let via: ProgressionFn = unsafe { std::mem::transmute(stub) };
         assert_eq!(unsafe { via(0x1000 as *mut u8, 7) }, 0x1007);

@@ -8,6 +8,49 @@ use crate::win32;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::{logger, memory};
 
+/// Allocate a process-lifetime `jmp [rip+0]; dq target` within reach of a Win64 call.
+#[cfg(windows)]
+pub(crate) fn near_jump_stub(call: usize, target: usize) -> Result<usize, String> {
+    use win32::{
+        FlushInstructionCache, GetCurrentProcess, MEM_COMMIT, MEM_FREE, MEM_RELEASE, MEM_RESERVE,
+        MemoryBasicInformation, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+        VirtualQuery,
+    };
+    const GRAN: usize = 0x1_0000;
+    const REACH: usize = 0x7FF0_0000;
+    let mut addr = call.saturating_sub(REACH).next_multiple_of(GRAN);
+    while addr < call.saturating_add(REACH) {
+        let mut mbi = MemoryBasicInformation::default();
+        let ok = unsafe { VirtualQuery(addr as *const _, &mut mbi, size_of::<MemoryBasicInformation>()) };
+        if ok == 0 || mbi.region_size == 0 {
+            addr += GRAN;
+            continue;
+        }
+        let region_end = mbi.base_address as usize + mbi.region_size;
+        if mbi.state == MEM_FREE && region_end.saturating_sub(addr) >= GRAN {
+            let page =
+                unsafe { VirtualAlloc(addr as *mut _, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+            if !page.is_null() {
+                let mut code = [0xFFu8, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                code[6..].copy_from_slice(&target.to_le_bytes());
+                let mut old = 0;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
+                    if VirtualProtect(page, 0x1000, PAGE_EXECUTE_READ, &mut old) == 0
+                        || FlushInstructionCache(GetCurrentProcess(), page, code.len()) == 0
+                    {
+                        VirtualFree(page, 0, MEM_RELEASE);
+                        return Err("cannot make the call stub executable".into());
+                    }
+                }
+                return Ok(page as usize);
+            }
+        }
+        addr = region_end.max(addr + GRAN).next_multiple_of(GRAN);
+    }
+    Err("no free page within ±2 GiB of the call".into())
+}
+
 /// Formats the concurrent-modification diagnostic and reports whether the observed owner is a
 /// known conflicting native mod that must immediately disable hooks.
 #[cfg(any(windows, target_os = "macos", test))]

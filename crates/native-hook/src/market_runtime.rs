@@ -1,7 +1,7 @@
 //! FM27 27.2.1 Windows x64. Only the base valuation caller passes a price
 //! immediately after the position output. Never intercept the shared callee globally.
 
-use crate::{aging_hook, hook, logger, win32};
+use crate::{hook, logger, win32};
 use fm27_tuner_core::aging::{PLAYER_BLOCK_LEN, is_valid_player_block};
 use fm27_tuner_core::market::{MARKET_CFG_FILE_NAME, MarketConfig};
 use std::path::Path;
@@ -94,7 +94,7 @@ pub(crate) fn install(base: usize, cache_path: &Path) -> Result<(), String> {
         .set((original, cfg))
         .map_err(|_| "market hook already initialized")?;
     let call = base + CALL;
-    let stub = aging_hook::near_jump_stub(call, position_wrapper as *const () as usize)?;
+    let stub = hook::patch::near_jump_stub(call, position_wrapper as *const () as usize)?;
     unsafe { redirect_call(call, stub) }?;
     ENABLED.store(true, Ordering::Release);
     logger::info(&format!(

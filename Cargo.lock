@@ -1733,6 +1733,7 @@ dependencies = [
 name = "fm27-engine-hook"
 version = "2.3.3"
 dependencies = [
+ "fastrand 2.5.0",
  "fm27-tuner-core",
  "sha2 0.10.9",
 ]

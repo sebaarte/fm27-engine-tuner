@@ -4,6 +4,7 @@ use std::ffi::c_void;
 
 pub const MEM_COMMIT: u32 = 0x1000;
 pub const MEM_RESERVE: u32 = 0x2000;
+pub const MEM_RELEASE: u32 = 0x8000;
 pub const MEM_FREE: u32 = 0x1_0000;
 
 pub const PAGE_NOACCESS: u32 = 0x01;

@@ -5,7 +5,7 @@ use crate::settings::{default_newgen_params_path, default_newgen_templates_path}
 use fm27_tuner_core::Lang;
 use fm27_tuner_core::newgen::{
     MULT_MAX, MULT_MIN, NewgenParams, NewgenTemplate, ParamKey, PosCategory, WEIGHT_MAX, parse_templates_csv,
-    serialize_templates_csv, vanilla_templates,
+    serialize_templates_csv, split_templates, vanilla_templates,
 };
 use fm27_tuner_core::newgen_names::{archetype_names, category_name, group_name, region_name, role_name};
 use gpui::{ScrollStrategy, UniformListScrollHandle};
@@ -108,6 +108,7 @@ pub enum NewgenField {
     Weight(u32),
     Mult(u32, u8),
     Param(ParamKey),
+    LeftFoot(PosCategory),
     PreviewCa,
     PreviewPa,
 }
@@ -120,6 +121,7 @@ struct Snapshot {
 
 pub struct NewgenDesk {
     pub vanilla: Vec<NewgenTemplate>,
+    vanilla_by_id: BTreeMap<u32, usize>,
     pub templates: Vec<NewgenTemplate>,
     pub params: NewgenParams,
     saved: Snapshot,
@@ -137,6 +139,7 @@ pub struct NewgenDesk {
     pub preview_pa: i32,
     pub armed_delete: Option<u32>,
     pub armed_reset: bool,
+    pub armed_elite: bool,
     pub load_warning: Option<String>,
     templates_path: PathBuf,
     params_path: PathBuf,
@@ -156,11 +159,12 @@ impl Default for NewgenDesk {
 
 impl NewgenDesk {
     fn with_paths(templates_path: PathBuf, params_path: PathBuf) -> Self {
-        let vanilla = vanilla_templates();
+        let vanilla = split_templates(vanilla_templates());
         let params = NewgenParams::default();
         Self {
             saved: Snapshot { templates: vanilla.clone(), params: params.clone() },
             templates: vanilla.clone(),
+            vanilla_by_id: vanilla.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
             vanilla,
             params,
             view: NewgenView::Templates,
@@ -177,6 +181,7 @@ impl NewgenDesk {
             preview_pa: 130,
             armed_delete: None,
             armed_reset: false,
+            armed_elite: false,
             load_warning: None,
             templates_path,
             params_path,
@@ -198,7 +203,7 @@ impl NewgenDesk {
         let mut desk = Self::with_paths(templates_path, params_path);
         if let Ok(text) = fs::read_to_string(&desk.templates_path) {
             match parse_templates_csv(&text) {
-                Ok(t) => desk.templates = t,
+                Ok(t) => desk.templates = split_templates(t),
                 Err(e) => desk.load_warning = Some(format!("{}: {e}", desk.templates_path.display())),
             }
         }
@@ -217,6 +222,7 @@ impl NewgenDesk {
         self.revision = self.revision.wrapping_add(1);
         self.armed_delete = None;
         self.armed_reset = false;
+        self.armed_elite = false;
         if self.selected.is_some_and(|id| self.template(id).is_none()) {
             self.selected = None;
         }
@@ -271,8 +277,8 @@ impl NewgenDesk {
     }
 
     pub fn vanilla_of(&self, id: u32) -> Option<&NewgenTemplate> {
-        // Vanilla IDs are row indices; imports may reorder the working table, never the baseline.
-        self.vanilla.get(id as usize).filter(|t| t.id == id)
+        // Right-flank copies have separate IDs interleaved with the original rows.
+        self.vanilla_by_id.get(&id).map(|&idx| &self.vanilla[idx])
     }
 
     /// Change state of one template against the vanilla table.
@@ -330,11 +336,16 @@ impl NewgenDesk {
     }
 
     pub fn update_filters(&mut self, update: impl FnOnce(&mut TemplateFilters)) {
+        let previous_category = self.filters.category;
         update(&mut self.filters);
+        if previous_category != self.filters.category && self.filters.category.is_some() {
+            self.selected = None;
+        }
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Center);
         self.bulk_open = false;
         self.armed_delete = None;
         self.armed_reset = false;
+        self.armed_elite = false;
     }
 
     pub fn drill_down(&mut self, key: &OverviewKey, size: Option<u8>) {
@@ -533,8 +544,23 @@ impl NewgenDesk {
         })
     }
 
+    pub fn apply_elite(&mut self) -> bool {
+        let (templates, rules) = fm27_tuner_core::newgen::elite::preset();
+        self.armed_elite = false;
+        let changed = self.edit(|ts, ps| {
+            *ts = templates;
+            ps.rules = rules;
+        });
+        if changed {
+            self.selected = None;
+        }
+        changed
+    }
+
     pub fn reset_to_vanilla(&mut self) -> bool {
         let (v, p) = (self.vanilla.clone(), NewgenParams::default());
+        self.armed_reset = false;
+        self.selected = None;
         self.edit(|ts, ps| {
             *ts = v;
             *ps = p;
@@ -560,13 +586,14 @@ impl NewgenDesk {
             NewgenField::Weight(id) => self.template(id).map(|t| f64::from(t.weight)),
             NewgenField::Mult(id, slot) => self.template(id).and_then(|t| t.mults.get(slot as usize)).map(|m| f64::from(*m)),
             NewgenField::Param(k) => Some(self.params.get(k)),
+            NewgenField::LeftFoot(pos) => self.params.rules.left_foot_pct.get(&pos).copied().map(f64::from),
             NewgenField::PreviewCa => Some(f64::from(self.preview_ca)),
             NewgenField::PreviewPa => Some(f64::from(self.preview_pa)),
         }
     }
 
     pub fn format_field(&self, f: NewgenField) -> String {
-        let v = self.field_value(f).unwrap_or_default();
+        let Some(v) = self.field_value(f) else { return String::new() };
         match f {
             NewgenField::Mult(..) => format!("{v:.3}"),
             NewgenField::Param(k) => k.spec().format(v),
@@ -595,6 +622,9 @@ impl NewgenDesk {
             NewgenField::Param(k) => self.edit(|_, p| {
                 p.set(k, v);
             }),
+            NewgenField::LeftFoot(pos) => self.edit(|_, p| {
+                p.rules.left_foot_pct.insert(pos, v.round().clamp(0.0, 100.0) as u8);
+            }),
             NewgenField::PreviewCa => {
                 let prev = self.preview_ca;
                 self.preview_ca = (v.round() as i32).clamp(1, 200).min(self.preview_pa);
@@ -613,6 +643,7 @@ impl NewgenDesk {
             NewgenField::Weight(id) => self.template(id).map_or(1.0, |t| (f64::from(t.weight) * 0.05).round().max(1.0)),
             NewgenField::Mult(..) => 0.05,
             NewgenField::Param(k) => k.spec().step,
+            NewgenField::LeftFoot(_) => 1.0,
             NewgenField::PreviewCa | NewgenField::PreviewPa => 5.0,
         }
     }
@@ -642,16 +673,21 @@ impl NewgenDesk {
     }
 
     pub fn deploy_templates(&self, plugin_dir: &Path, lang: Lang) -> Result<PathBuf, String> {
-        use fm27_tuner_core::newgen::{DEPLOYED_NEWGEN_TEMPLATES_FILE, parse_deployed_templates_csv};
+        use fm27_tuner_core::newgen::{DEPLOYED_NEWGEN_TEMPLATES_FILE, parse_deployment, serialize_deployment};
         let hook_path = plugin_dir.join(crate::packager::FILE_NATIVE_DLL);
         let hook = fs::read(&hook_path).map_err(|e| format!("{}: {e}", hook_path.display()))?;
         let exports = crate::pe_exports::hook_export_names(&hook)
             .map_err(|e| format!("{}: {e}", hook_path.display()))?;
-        if !exports.iter().any(|n| n == "fm27_hook_newgen_templates_version") {
-            return Err("Update the installed FM27 Engine Tuner plugin before deploying Newgens templates.".into());
+        let rules = &self.params.rules;
+        if !exports.iter().any(|n| n == "fm27_hook_newgen_positions_version")
+            || ((rules.elite_weak_foot || rules.elite_both_wings)
+                && !exports.iter().any(|n| n == "fm27_hook_newgen_elite_version"))
+            || (rules.elite_atypical && !exports.iter().any(|n| n == "fm27_hook_newgen_training_bundles_version"))
+        {
+            return Err("Update the installed FM27 Engine Tuner plugin before deploying Newgens settings.".into());
         }
-        let text = serialize_templates_csv(&self.templates, lang);
-        parse_deployed_templates_csv(&text)?;
+        let text = serialize_deployment(&self.templates, rules, lang);
+        parse_deployment(&text)?;
         let path = plugin_dir.join(DEPLOYED_NEWGEN_TEMPLATES_FILE);
         write_atomic(&path, &text)?;
         Ok(path)
@@ -660,7 +696,7 @@ impl NewgenDesk {
     /// Replaces the table with a CSV file (undoable).
     pub fn import_csv(&mut self, path: &Path) -> Result<usize, String> {
         let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let parsed = parse_templates_csv(&text)?;
+        let parsed = split_templates(parse_templates_csv(&text)?);
         let n = parsed.len();
         self.edit(|ts, _| *ts = parsed);
         Ok(n)
@@ -703,7 +739,7 @@ mod tests {
         let mut d = NewgenDesk::default();
         assert_eq!(d.change_count(), 0);
         assert!(!d.is_dirty());
-        let id = d.templates[652].id;
+        let id = 652;
         assert!(d.step_field(NewgenField::Weight(id), true));
         assert_eq!(d.template(id).unwrap().weight, 184 + 9);
         assert!(d.commit_text(NewgenField::Mult(id, 0), "1,5"));
@@ -732,7 +768,7 @@ mod tests {
     #[test]
     fn search_combines_localized_names_exact_ids_and_filters_without_changing_table_order() {
         let mut d = NewgenDesk::default();
-        let idx = d.templates.iter().rposition(|t| t.category == PosCategory::Wing && t.region == 769).unwrap();
+        let idx = d.templates.iter().rposition(|t| t.category == PosCategory::Amr && t.region == 769).unwrap();
         let t = d.templates[idx].clone();
         assert!(idx >= 400);
         let generated = d.names(Lang::En)[idx].clone();
@@ -768,13 +804,13 @@ mod tests {
     fn overview_drills_into_the_exact_role_and_height_preserving_scope_and_zeroes() {
         let mut d = NewgenDesk::default();
         d.update_filters(|f| {
-            f.category = Some(PosCategory::Wing);
+            f.category = Some(PosCategory::Amr);
             f.region = Some(765);
         });
-        let target = d.templates.iter().find(|t| {
-            t.category == PosCategory::Wing && t.region == 765 && t.role == "Winger" && t.size_class == 1
-        }).unwrap().id;
-        d.set_field(NewgenField::Weight(target), 0.0);
+        let target = d.templates.iter().position(|t| {
+            t.category == PosCategory::Amr && t.region == 765 && t.role == "Winger" && t.size_class == 1
+        }).unwrap();
+        d.set_field(NewgenField::Weight(d.templates[target].id), 0.0);
         let scope = d.results(Lang::En);
         assert!(scope.totals.weight > 0);
         let key = OverviewKey::Role("Winger".into());
@@ -787,10 +823,10 @@ mod tests {
         assert_eq!(filtered.rows.len(), winger.heights[1]);
         for i in filtered.rows {
             let t = &d.templates[i];
-            assert_eq!((t.role.as_str(), t.category, t.region, t.size_class), ("Winger", PosCategory::Wing, 765, 1));
+            assert_eq!((t.role.as_str(), t.category, t.region, t.size_class), ("Winger", PosCategory::Amr, 765, 1));
         }
         d.update_filters(|f| f.status = TemplateStatus::Disabled);
-        assert_eq!(d.results(Lang::En).rows, [target as usize]);
+        assert_eq!(d.results(Lang::En).rows, [target]);
         assert!(d.undo());
         assert!(d.results(Lang::En).rows.is_empty());
     }
@@ -847,6 +883,116 @@ mod tests {
     }
 
     #[test]
+    fn sided_edits_only_change_the_selected_pool_and_can_be_undone() {
+        let mut d = NewgenDesk::default();
+        d.update_filters(|f| f.category = Some(PosCategory::Amr));
+        let right_idx = d.results(Lang::En).rows[0];
+        let id = d.templates[right_idx].id;
+        assert_eq!(d.template(id).unwrap().category, PosCategory::Amr);
+        d.selected = Some(id);
+        d.update_filters(|f| f.category = Some(PosCategory::Aml));
+        assert_eq!(d.selected, None);
+        let left_idx = d.results(Lang::En).rows[0];
+        let left = d.templates[left_idx].clone();
+        d.set_field(NewgenField::Weight(id), 0.0);
+        assert_eq!(d.template(left.id), Some(&left));
+        assert_eq!(d.vanilla_diff(), (1, 0, 0, 0));
+        assert_eq!(d.format_field(NewgenField::LeftFoot(PosCategory::Aml)), "");
+        assert!(!d.commit_text(NewgenField::LeftFoot(PosCategory::Aml), ""));
+        assert!(d.commit_text(NewgenField::LeftFoot(PosCategory::Aml), "70 %"));
+        assert_eq!(d.field_value(NewgenField::LeftFoot(PosCategory::Amr)), None);
+        assert_eq!(d.vanilla_diff(), (1, 0, 0, 1));
+        assert!(d.undo());
+        assert!(d.params.rules.left_foot_pct.is_empty());
+        assert!(d.redo());
+        assert_eq!(d.params.rules.left_foot_pct[&PosCategory::Aml], 70);
+        assert!(d.reset_to_vanilla());
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn deployment_requires_sided_hook_and_removes_reset_foot_rules() {
+        use crate::pe_exports::synthetic_pe;
+        use fm27_tuner_core::newgen::{DEPLOYED_NEWGEN_TEMPLATES_FILE, parse_deployment};
+
+        let dir = temp_dir("deploy");
+        fs::create_dir_all(&dir).unwrap();
+        let hook = dir.join(crate::packager::FILE_NATIVE_DLL);
+        let csv = dir.join(DEPLOYED_NEWGEN_TEMPLATES_FILE);
+        let mut d = NewgenDesk::default();
+        d.set_field(NewgenField::LeftFoot(PosCategory::Wbl), 30.0);
+        fs::write(&hook, synthetic_pe(&["fm27_hook_newgen_templates_version"])).unwrap();
+        assert!(d.deploy_templates(&dir, Lang::En).is_err());
+        assert!(!csv.exists());
+
+        fs::write(&hook, synthetic_pe(&["fm27_hook_newgen_positions_version"])).unwrap();
+        d.deploy_templates(&dir, Lang::En).unwrap();
+        let read = || parse_deployment(&fs::read_to_string(&csv).unwrap()).unwrap();
+        assert_eq!(read(), (d.templates.clone(), d.params.rules.clone()));
+        let previous = read();
+        d.apply_elite();
+        assert!(d.deploy_templates(&dir, Lang::En).is_err());
+        assert_eq!(read(), previous);
+        fs::write(&hook, synthetic_pe(&[
+            "fm27_hook_newgen_positions_version", "fm27_hook_newgen_elite_version", "fm27_hook_newgen_atypical_version",
+        ])).unwrap();
+        assert!(d.deploy_templates(&dir, Lang::En).is_err());
+        assert_eq!(read(), previous);
+        d.edit(|_, p| p.rules.elite_atypical = false);
+        d.deploy_templates(&dir, Lang::En).unwrap();
+        assert_eq!(read(), (d.templates.clone(), d.params.rules.clone()));
+        assert!(d.undo());
+        fs::write(&hook, synthetic_pe(&[
+            "fm27_hook_newgen_positions_version", "fm27_hook_newgen_elite_version", "fm27_hook_newgen_training_bundles_version",
+        ])).unwrap();
+        d.deploy_templates(&dir, Lang::En).unwrap();
+        assert_eq!(read(), (d.templates.clone(), d.params.rules.clone()));
+        d.reset_to_vanilla();
+        d.deploy_templates(&dir, Lang::En).unwrap();
+        assert!(read().1.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn atypical_profiles_can_be_enabled_without_other_elite_changes() {
+        let mut d = NewgenDesk::default();
+        assert!(d.edit(|_, p| p.rules.elite_atypical = true));
+        assert_eq!(d.vanilla_diff(), (0, 0, 0, 1));
+        assert!(!d.params.rules.is_empty());
+        assert!(!d.params.rules.has_finalizer_rules());
+        assert!(d.undo());
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn elite_is_one_undo_step_and_survives_save_without_changing_the_preview_constants() {
+        let dir = temp_dir("elite");
+        let (tp, pp) = (dir.join("newgen_templates.csv"), dir.join("newgen_params.cfg"));
+        let mut d = NewgenDesk::load_from(tp.clone(), pp.clone());
+        d.add_template(Some(652), Lang::En).unwrap();
+        d.set_field(NewgenField::LeftFoot(PosCategory::Amr), 89.0);
+        d.set_field(NewgenField::Param(ParamKey::WeakBase1), 12.0);
+        let before = d.snapshot();
+        assert!(d.apply_elite());
+        assert!(d.selected.is_none());
+        assert!(d.params.rules.elite_atypical);
+        assert_eq!(d.params.rules.left_foot_pct[&PosCategory::Amr], 70);
+        assert!(!d.apply_elite());
+        assert!(d.undo());
+        assert_eq!(d.templates, before.templates);
+        assert_eq!(d.params, before.params);
+        assert!(d.redo());
+        assert_eq!(d.params.get(ParamKey::WeakBase1), 12.0);
+        d.save(Lang::En).unwrap();
+        let mut back = NewgenDesk::load_from(tp, pp);
+        assert_eq!(back.templates, d.templates);
+        assert_eq!(back.params, d.params);
+        assert!(back.reset_to_vanilla());
+        assert_eq!(back.change_count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn save_and_reload_round_trip_through_app_data_files() {
         let dir = temp_dir("save");
         let (tp, pp) = (dir.join("newgen_templates.csv"), dir.join("newgen_params.cfg"));
@@ -855,6 +1001,8 @@ mod tests {
         d.set_name(id, "Mon gardien");
         d.set_field(NewgenField::Weight(id), 7.0);
         d.set_field(NewgenField::Param(ParamKey::LeftFootRightSide), 10.0);
+        d.set_field(NewgenField::LeftFoot(PosCategory::Dl), 100.0);
+        d.set_field(NewgenField::LeftFoot(PosCategory::Dr), 0.0);
         d.save(Lang::En).unwrap();
         assert!(!d.is_dirty());
         let back = NewgenDesk::load_from(tp.clone(), pp);
@@ -864,7 +1012,7 @@ mod tests {
         fs::write(&tp, "garbage").unwrap();
         let broken = NewgenDesk::load_from(tp, dir.join("missing.cfg"));
         assert!(broken.load_warning.is_some());
-        assert_eq!(broken.templates.len(), 1172, "invalid file falls back to vanilla");
+        assert_eq!(broken.templates, broken.vanilla, "invalid file falls back to vanilla");
         let _ = fs::remove_dir_all(dir);
     }
 }
