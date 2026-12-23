@@ -125,11 +125,11 @@ impl TunerApp {
             });
         match result {
             Ok(path) => self.set_toast(ToastKind::Success, self.t(
-                "模板已部署；重新啟動 FM27。常數僅供模擬。",
-                "模板已部署；重启 FM27。常数仅供模拟。",
-                "Templates deployed. Restart FM27; constants remain simulation-only.",
-                "템플릿을 배포했습니다. FM27을 다시 시작하세요. 상수는 시뮬레이션 전용입니다.",
-                "テンプレートを配備しました。FM27 を再起動してください。定数はシミュレーション専用です。",
+                "新生球員設定已部署，請重新啟動 FM27。",
+                "新生球员设置已部署，请重启 FM27。",
+                "Newgens settings deployed. Restart FM27.",
+                "유망주 설정을 배포했습니다. FM27을 다시 시작하세요.",
+                "ニューゲン設定を配備しました。FM27 を再起動してください。",
             ), Some(path), cx),
             Err(e) => self.set_toast(ToastKind::Error, e, None, cx),
         }
@@ -181,8 +181,28 @@ impl TunerApp {
         cx.notify();
     }
 
+    fn newgen_elite(&mut self, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        if self.ws.newgen.armed_elite {
+            if self.ws.newgen.apply_elite() {
+                self.set_toast(ToastKind::Success, self.t(
+                    "已套用菁英預設，尚未部署。Ctrl+Z 可復原。",
+                    "已应用精英预设，尚未部署。Ctrl+Z 可撤销。",
+                    "Elite preset applied locally. Ctrl+Z to undo.",
+                    "엘리트 설정을 편집기에 적용했습니다. Ctrl+Z로 되돌릴 수 있습니다.",
+                    "エリート設定をエディターに適用しました。Ctrl+Z で元に戻せます。",
+                ), None, cx);
+            }
+        } else {
+            self.ws.newgen.armed_reset = false;
+            self.ws.newgen.armed_elite = true;
+        }
+        cx.notify();
+    }
+
     fn newgen_reset(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
+        self.ws.newgen.armed_elite = false;
         if self.ws.newgen.armed_reset {
             self.ws.newgen.reset_to_vanilla();
             let msg = self.t("已還原為原版 FM27 模板（Ctrl+Z 可復原）", "已还原为原版 FM27 模板（Ctrl+Z 可撤销）", "Restored the vanilla FM27 table (Ctrl+Z to undo)", "기본 FM27 테이블로 복원했습니다 (Ctrl+Z로 되돌리기)", "標準の FM27 テーブルに戻しました（Ctrl+Z で元に戻す）");
@@ -257,12 +277,13 @@ impl TunerApp {
         let desk = &self.ws.newgen;
         let target = EditTarget::NewgenNum(field);
         let buffer = self.editing.as_ref().filter(|e| e.target == target).map(|e| e.buffer.clone());
-        let value = desk.field_value(field).unwrap_or_default();
+        let value = desk.field_value(field);
         let step = desk.step_size(field);
         let (lo, hi) = match field {
             NewgenField::Weight(_) => (0.0, f64::from(fm27_tuner_core::newgen::WEIGHT_MAX)),
             NewgenField::Mult(..) => (f64::from(fm27_tuner_core::newgen::MULT_MIN), f64::from(fm27_tuner_core::newgen::MULT_MAX)),
             NewgenField::Param(k) => (k.spec().min, k.spec().max),
+            NewgenField::LeftFoot(_) => (0.0, 100.0),
             NewgenField::PreviewCa => (1.0, f64::from(desk.preview_pa)),
             NewgenField::PreviewPa => (f64::from(desk.preview_ca), 200.0),
         };
@@ -275,8 +296,8 @@ impl TunerApp {
             selected: false,
             changed,
             error: false,
-            can_down: value - step >= lo - 1e-9 || value > lo,
-            can_up: value + step <= hi + 1e-9 || value < hi,
+            can_down: value.is_some_and(|v| v - step >= lo - 1e-9 || v > lo),
+            can_up: value.is_some_and(|v| v + step <= hi + 1e-9 || v < hi),
         };
         div()
             .flex_none()
@@ -459,11 +480,12 @@ impl TunerApp {
         let mut cat_rows: Vec<AnyElement> = vec![self
             .rail_row("ng-cat-all".into(), all.to_owned(), Some(count_cat(None)), desk.cat_filter.is_none())
             .on_click(cx.listener(|this, _, _, cx| {
+                this.commit_active_edit_buffer();
                 this.ws.newgen.cat_filter = None;
                 cx.notify();
             }))
             .into_any_element()];
-        for cat in PosCategory::ALL {
+        for cat in PosCategory::EDITABLE {
             cat_rows.push(
                 self.rail_row(
                     SharedString::from(format!("ng-cat-{cat:?}")),
@@ -472,6 +494,10 @@ impl TunerApp {
                     desk.cat_filter == Some(cat),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    if this.ws.newgen.cat_filter != Some(cat) {
+                        this.ws.newgen.selected = None;
+                    }
                     this.ws.newgen.cat_filter = Some(cat);
                     cx.notify();
                 }))
@@ -552,11 +578,11 @@ impl TunerApp {
         let (subtitle, title) = match self.ws.newgen.view {
             NewgenView::Templates => (
                 self.t(
-                    "遊戲依位置、地區與身高篩選模板，再依權重抽出角色與屬性倍率。",
-                    "游戏按位置、地区与身高筛选模板，再按权重抽出角色与属性倍率。",
-                    "The game filters templates by position, zone and height, then draws one by weight: it sets the role and the attribute multipliers.",
-                    "게임은 포지션·지역·키로 템플릿을 거른 뒤 가중치로 하나를 뽑아 역할과 능력치 배율을 정합니다.",
-                    "ポジション・地域・身長でテンプレートを絞り、重みで抽選して役割と能力倍率を決めます。",
+                    "機率只比較同位置、地區與身高的模板。次要位置和青訓主管的篩選可能改變結果。",
+                    "概率只比较同位置、地区与身高的模板。次要位置和青训主管的筛选可能改变结果。",
+                    "Chance compares rows of the same position, zone and height class. Secondary positions and the youth staff filter can change the draw.",
+                    "확률은 같은 포지션·지역·키 등급 내의 비율입니다. 보조 포지션과 유소년 담당자 필터에 따라 달라집니다.",
+                    "確率は同じポジション・地域・身長区分内の比率です。サブポジションとユース担当者の絞り込みで変わります。",
                 ),
                 self.t("新生球員模板", "新生球员模板", "Newgen templates", "유망주 템플릿", "ニューゲンテンプレート"),
             ),
@@ -612,6 +638,23 @@ impl TunerApp {
             )
             .child(div().flex_1())
             .child(
+                topbar_pill("ng-elite", desk.armed_elite, desk.armed_elite)
+                    .on_click(cx.listener(|this, _, _, cx| this.newgen_elite(cx)))
+                    .child(if desk.armed_elite {
+                        self.t("套用菁英預設", "应用精英预设", "Apply Elite", "엘리트 적용", "エリートを適用")
+                    } else {
+                        self.t("菁英預設…", "精英预设…", "Elite preset…", "엘리트 프리셋…", "エリート設定…")
+                    }),
+            )
+            .when(desk.armed_elite, |d| d.child(
+                topbar_pill("ng-elite-cancel", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ws.newgen.armed_elite = false;
+                        cx.notify();
+                    }))
+                    .child(self.t("取消", "取消", "Cancel", "취소", "キャンセル")),
+            ))
+            .child(
                 topbar_pill("ng-import", false, false)
                     .on_click(cx.listener(|this, _, _, cx| this.newgen_import(cx)))
                     .child(self.t("匯入 CSV…", "导入 CSV…", "Import CSV…", "CSV 가져오기…", "CSV 読込…")),
@@ -636,16 +679,118 @@ impl TunerApp {
             .when(cfg!(all(windows, target_arch = "x86_64")), |d| d.child(
                 topbar_pill("ng-deploy", false, false)
                     .on_click(cx.listener(|this, _, _, cx| this.newgen_deploy_templates(cx)))
-                    .child(self.t("部署模板", "部署模板", "Deploy templates", "템플릿 배포", "テンプレートを配備")),
+                    .child(self.t("部署新生球員", "部署新生球员", "Deploy Newgens", "유망주 배포", "ニューゲンを配備")),
             ))
-            .child(note(self.t(
-                "FM27 27.2.1 Windows x64：部署後重新啟動。名稱、手動分組與常數僅供本機使用。",
-                "FM27 27.2.1 Windows x64：部署后重启。名称、手动分组与常数仅供本机使用。",
-                "FM27 27.2.1 Windows x64: restart after deploying. Names, manual groups and constants stay local.",
-                "FM27 27.2.1 Windows x64: 배포 후 다시 시작하세요. 이름, 수동 그룹, 상수는 로컬 전용입니다.",
-                "FM27 27.2.1 Windows x64：配備後に再起動。名前、手動グループ、定数はローカル専用です。",
-            ).to_owned(), tok::MUTED))
+            .child(if desk.armed_elite {
+                note(self.t(
+                    "菁英預設會取代所有模板及生成規則，並啟用 7.5% 非典型球員。可復原，不會自動部署。",
+                    "精英预设会替换所有模板和生成规则，并启用 7.5% 非典型球员。可撤销，不会自动部署。",
+                    "Elite replaces all templates and generation rules, including 7.5% atypical profiles. You can undo it. It won’t deploy automatically.",
+                    "엘리트 설정은 모든 템플릿과 생성 규칙을 교체하고 비정형 선수 7.5%를 활성화합니다. 되돌릴 수 있으며 자동 배포되지 않습니다.",
+                    "全テンプレートと生成ルールを置き換え、個性派選手を7.5%で有効にします。元に戻せます。自動配備はしません。",
+                ).to_owned(), tok::WARN)
+            } else {
+                note(self.t(
+                    "FM27 27.2.1 Windows x64：部署後請重新啟動。",
+                    "FM27 27.2.1 Windows x64：部署后请重启。",
+                    "FM27 27.2.1 Windows x64: restart after deployment.",
+                    "FM27 27.2.1 Windows x64: 배포 후 다시 시작하세요.",
+                    "FM27 27.2.1 Windows x64：配備後に再起動してください。",
+                ).to_owned(), tok::MUTED)
+            })
             .into_any_element()
+    }
+
+    fn render_atypical_profiles(&self, cx: &mut Context<Self>) -> AnyElement {
+        let label = self.t("非典型球員 7.5%", "非典型球员 7.5%", "Atypical profiles 7.5%", "비정형 선수 7.5%", "個性派選手 7.5%");
+        card().child(div().flex().items_center().gap(u(10.))
+            .child(chip("ng-atypical", label, self.ws.newgen.params.rules.elite_atypical)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.edit(|_, p| p.rules.elite_atypical = !p.rules.elite_atypical);
+                    cx.notify();
+                })))
+            .child(div().flex_1().min_w_0().child(note(self.t(
+                "依位置在訓練組合間轉移權重。5.5% 的球員交換 1 對，2% 交換 2 或 3 對。角色、CA 和 PA 不變。",
+                "按位置在训练组合间转移权重。5.5% 的球员交换 1 对，2% 交换 2 或 3 对。角色、CA 和 PA 不变。",
+                "Shift weight between training bundles by position. 5.5% of players get one exchange, 2% get two or three. Role, CA and PA stay the same.",
+                "포지션별 훈련 묶음 간에 가중치를 옮깁니다. 전체 선수의 5.5%는 한 쌍, 2%는 두세 쌍을 교환합니다. 역할, CA, PA는 그대로입니다.",
+                "ポジションに応じて練習項目のグループ間で重みを移します。全選手の5.5%は1組、2%は2～3組が対象です。役割、CA、PA は変わりません。",
+            ).to_owned(), tok::MUTED))))
+            .into_any_element()
+    }
+
+    fn render_preferred_feet(&self, category: Option<PosCategory>, cx: &mut Context<Self>) -> AnyElement {
+        let rules = &self.ws.newgen.params.rules;
+        let left = self.t("左腳", "左脚", "Left", "왼발", "左足");
+        let right = self.t("右腳", "右脚", "Right", "오른발", "右足");
+        let custom = self.t("自訂 %", "自定义 %", "Custom %", "직접 설정 %", "指定 %");
+        let mut panel = card().child(card_title(
+            self.t("主位置慣用腳", "主位置惯用脚", "Preferred foot by primary position", "주 포지션별 주발", "メインポジション別の利き足").to_owned(),
+            Some(self.t("左腳機率 (%)", "左脚概率 (%)", "Left-footed (%)", "왼발 확률 (%)", "左利きの確率 (%)").to_owned()),
+        ));
+        for (pos, _) in PosCategory::POSITIONS {
+            if category.is_some_and(|cat| cat != pos && cat != pos.native()) {
+                continue;
+            }
+            let value = rules.left_foot_pct.get(&pos).copied();
+            let choice = |label: &'static str, pct: Option<u8>| {
+                chip(SharedString::from(format!("ng-foot-{pos:?}-{pct:?}")), label, value == pct)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_active_edit_buffer();
+                        if let Some(pct) = pct {
+                            this.ws.newgen.set_field(NewgenField::LeftFoot(pos), f64::from(pct));
+                        } else {
+                            this.ws.newgen.edit(|_, p| { p.rules.left_foot_pct.remove(&pos); });
+                        }
+                        cx.notify();
+                    }))
+            };
+            let mut name = div().flex_1().min_w_0().flex().flex_col().text_size(u(11.5)).child(category_name(pos, self.lang));
+            let pa = self.ws.newgen.preview_pa as u16;
+            if rules.elite_weak_foot && let Some(counts) = fm27_tuner_core::newgen::elite::weak_foot_counts(pos, pa) {
+                let total = f64::from(counts.iter().sum::<u16>());
+                let low = pct(f64::from(counts[..7].iter().sum::<u16>()) / total);
+                let high = pct(f64::from(counts[14..].iter().sum::<u16>()) / total);
+                name = name.child(div().text_size(u(10.)).text_color(c(tok::MUTED))
+                    .child(format!("PA {pa} · ≤7: {low} · ≥15: {high}")));
+            }
+            let row = div().flex().items_center().gap(u(6.))
+                .child(div().w(u(34.)).flex_none().font_family(FONT_MONO).text_size(u(12.)).child(pos.code()))
+                .child(name)
+                .child(choice("FM", None)).child(choice(left, Some(100))).child(choice(right, Some(0)));
+            let field = NewgenField::LeftFoot(pos);
+            let target = EditTarget::NewgenNum(field);
+            let control = if value.is_some() || self.editing.as_ref().is_some_and(|e| e.target == target) {
+                self.render_ng_stepper(field, value.is_some(), cx)
+            } else {
+                chip(SharedString::from(format!("ng-foot-custom-{pos:?}")), custom, false)
+                    .w(u(112.)).justify_center()
+                    .on_click(cx.listener(move |this, _, window, cx| this.begin_edit(target, window, cx)))
+                    .into_any_element()
+            };
+            panel = panel.child(row.child(control));
+        }
+        panel.child(div().flex().flex_wrap().gap(u(6.))
+            .child(chip("ng-weak-pa", self.t("各位置與 PA 的弱腳", "各位置与 PA 的弱脚", "Weak foot by position & PA", "포지션·PA별 약발", "ポジション・PA別の逆足"), rules.elite_weak_foot)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.edit(|_, p| p.rules.elite_weak_foot = !p.rules.elite_weak_foot);
+                    cx.notify();
+                })))
+            .child(chip("ng-both-wings", self.t("雙翼約 41%", "双翼约 41%", "Both wings ≈ 41%", "양쪽 윙 약 41%", "両ウイング約41%"), rules.elite_both_wings)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.edit(|_, p| p.rules.elite_both_wings = !p.rules.elite_both_wings);
+                    cx.notify();
+                }))))
+        .child(note(self.t(
+            "FM 保留遊戲選擇的慣用腳。自訂機率在角色調整後套用。弱腳與雙翼開關適用於所有地區、身高及相關位置。",
+            "FM 保留游戏选择的惯用脚。自定义概率在角色调整后应用。弱脚与双翼开关适用于所有地区、身高及相关位置。",
+            "FM keeps the game’s preferred foot. Percentages apply after role swaps. Both switches apply across all zones, heights and eligible positions.",
+            "FM은 게임의 주발을 유지합니다. 확률은 역할 보정 후 적용됩니다. 두 옵션은 모든 지역·키 및 해당 포지션에 적용됩니다.",
+            "FM は利き足をゲームに任せます。確率は役割の補正後に適用します。両設定とも全地域・全身長・全対象ポジションに適用します。",
+        ).to_owned(), tok::MUTED)).into_any_element()
     }
 
     fn render_role_mix_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -792,13 +937,15 @@ impl TunerApp {
             Lang::Ja => format!("{total} 件のテンプレート"),
         };
         div()
-            .id("ng-templates-scroll")
+            .id(SharedString::from(format!("ng-templates-scroll-{:?}", desk.cat_filter)))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(u(8.))
+            .children(desk.cat_filter.map(|cat| self.render_preferred_feet(Some(cat), cx)))
+            .child(self.render_atypical_profiles(cx))
             .children(mix)
             .child(
                 div()
@@ -929,7 +1076,7 @@ impl TunerApp {
         }
         let swap_title = |s: &str| div().pt(u(4.)).text_size(u(11.5)).font_weight(FontWeight::SEMIBOLD).child(s.to_owned()).into_any_element();
         let foot = self.param_group_card(
-            self.t("慣用腳", "惯用脚", "Strong foot", "주발", "利き足"),
+            self.t("慣用腳模擬", "惯用脚模拟", "Strong foot simulation", "주발 시뮬레이션", "利き足シミュレーション"),
             None,
             &[ParamKey::LeftFootRightSide, ParamKey::LeftFootLeftSide, ParamKey::LeftFootLeftSideAlt],
             {
@@ -1072,6 +1219,15 @@ impl TunerApp {
             .flex()
             .flex_col()
             .gap(u(8.))
+            .child(self.render_preferred_feet(None, cx))
+            .child(self.render_atypical_profiles(cx))
+            .child(note(self.t(
+                "以下常數僅供模擬。次要位置與弱腳的預覽不含上方規則的效果。",
+                "以下常数仅供模拟。次要位置与弱脚的预览不含上方规则的效果。",
+                "The constants below are for simulation only. Secondary positions and weak-foot results show FM’s draws before the adjustments above.",
+                "아래 상수는 미리보기 전용입니다. 보조 포지션과 약발 수치는 위 규칙을 적용하기 전의 결과입니다.",
+                "以下の定数はシミュレーション専用です。サブポジションと逆足の結果は上の設定の適用前の値です。",
+            ).to_owned(), tok::MUTED))
             .child(amr_mix)
             .child(amr)
             .child(aml)
@@ -1135,7 +1291,7 @@ impl TunerApp {
                     .into_any_element()
             })
             .collect();
-        let cat_chips: Vec<AnyElement> = PosCategory::ALL
+        let cat_chips: Vec<AnyElement> = PosCategory::EDITABLE
             .into_iter()
             .map(|cat| {
                 chip(SharedString::from(format!("ng-tcat-{cat:?}")), cat.code(), cat == t.category)

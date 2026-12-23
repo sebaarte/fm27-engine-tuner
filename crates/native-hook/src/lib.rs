@@ -43,6 +43,34 @@ pub extern "C" fn fm27_hook_newgen_templates_version() -> u32 {
     1
 }
 
+/// Sided template pools and post-generation preferred-foot rules.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_positions_version() -> u32 {
+    1
+}
+
+/// Position/PA weak-foot distributions and secondary wing ratings.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_elite_version() -> u32 {
+    1
+}
+
+/// Per-player redistribution of selected template multipliers.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_atypical_version() -> u32 {
+    1
+}
+
+/// Position-aware training bundles with multiple exchanges.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_training_bundles_version() -> u32 {
+    1
+}
+
 /// Return codes for [`fm27_hook_start`].
 pub const HOOK_START_OK: i32 = 0;
 pub const HOOK_START_INVALID_OR_EMPTY_CONFIG: i32 = 1;

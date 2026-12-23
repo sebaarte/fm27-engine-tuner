@@ -92,6 +92,14 @@ pub fn category_name(cat: PosCategory, lang: Lang) -> &'static str {
         Wing => ["邊鋒", "边锋", "Attacking wings", "윙어", "ウイング"],
         Striker => ["前鋒", "前锋", "Strikers", "스트라이커", "フォワード"],
         WingBack => ["翼衛", "翼卫", "Wing-backs", "윙백", "ウイングバック"],
+        Dl => ["左後衛", "左后卫", "Left-back", "왼쪽 풀백", "左サイドバック"],
+        Dr => ["右後衛", "右后卫", "Right-back", "오른쪽 풀백", "右サイドバック"],
+        Aml => ["左邊鋒", "左边锋", "Left winger", "왼쪽 윙어", "左ウイング"],
+        Amr => ["右邊鋒", "右边锋", "Right winger", "오른쪽 윙어", "右ウイング"],
+        Wbl => ["左翼衛", "左翼卫", "Left wing-back", "왼쪽 윙백", "左ウイングバック"],
+        Wbr => ["右翼衛", "右翼卫", "Right wing-back", "오른쪽 윙백", "右ウイングバック"],
+        Ml => ["左邊前衛", "左边前卫", "Left midfield", "왼쪽 미드필더", "左サイドMF"],
+        Mr => ["右邊前衛", "右边前卫", "Right midfield", "오른쪽 미드필더", "右サイドMF"],
     })
 }
 
@@ -104,19 +112,16 @@ pub fn region_name(region: i32, lang: Lang) -> String {
         776 => Some(["義大利", "意大利", "Italy", "이탈리아", "イタリア"]),
         796 => Some(["西班牙", "西班牙", "Spain", "스페인", "スペイン"]),
         133 => Some(["沙烏地阿拉伯", "沙特阿拉伯", "Saudi Arabia", "사우디아라비아", "サウジアラビア"]),
+        -1 => Some(["非洲", "非洲", "Africa", "아프리카", "アフリカ"]),
+        -2 => Some(["亞洲", "亚洲", "Asia", "아시아", "アジア"]),
+        -3 => Some(["歐洲", "欧洲", "Europe", "유럽", "ヨーロッパ"]),
+        -4 => Some(["北美洲", "北美洲", "North America", "북아메리카", "北アメリカ"]),
+        -5 => Some(["大洋洲", "大洋洲", "Oceania", "오세아니아", "オセアニア"]),
+        -6 => Some(["南美洲", "南美洲", "South America", "남아메리카", "南アメリカ"]),
         _ => None,
     };
     if let Some(t) = named {
         return pick(lang, t).to_owned();
-    }
-    if (-6..=-1).contains(&region) {
-        let n = -region;
-        return match lang {
-            Lang::ZhTw | Lang::ZhCn => format!("大洲 {n}"),
-            Lang::En => format!("Continent {n}"),
-            Lang::Ko => format!("대륙 {n}"),
-            Lang::Ja => format!("大陸 {n}"),
-        };
     }
     match lang {
         Lang::ZhTw => format!("國家 #{region}"),
@@ -305,6 +310,8 @@ pub fn archetype_names(templates: &[NewgenTemplate], lang: Lang) -> Vec<String> 
         let dup_rank = (0..i)
             .filter(|&j| {
                 names[j] == names[i]
+                    && (templates[j].category == templates[i].category
+                        || templates[j].category.native() != templates[i].category.native())
                     && templates[j].region == templates[i].region
                     && templates[j].size_class == templates[i].size_class
             })
@@ -341,14 +348,17 @@ mod tests {
         for g in crate::newgen::DOMINANT_GROUPS {
             assert_localized("group", |l| group_name(g, l));
         }
-        for cat in PosCategory::ALL {
+        for cat in PosCategory::ALL.into_iter().chain(PosCategory::POSITIONS.map(|(pos, _)| pos)) {
             assert_localized("category", |l| category_name(cat, l).to_owned());
         }
         for sig in Signature::ALL {
             assert_localized("signature", |l| sig.name(l).to_owned());
         }
         assert_eq!(region_name(765, Lang::En), "England");
-        assert_eq!(region_name(-3, Lang::En), "Continent 3");
+        for (id, name) in [(-1, "Africa"), (-2, "Asia"), (-3, "Europe"), (-4, "North America"), (-5, "Oceania"), (-6, "South America")] {
+            assert_eq!(region_name(id, Lang::En), name);
+            assert_localized(name, |l| region_name(id, l));
+        }
         assert_eq!(role_name("MyCustomRole", Lang::En), "My Custom Role");
     }
 
