@@ -21,6 +21,15 @@ pub const PLUGIN_DIR_NAME: &str = "FM27EngineTuner";
 pub const FILE_CSHARP_DLL: &str = "FM27EngineTuner.dll";
 pub const FILE_PANEL_DLL: &str = "FM27EngineTuner.Panel.dll";
 pub const FILE_LEVERS_CFG: &str = "levers.cfg";
+
+pub(crate) fn write_sibling_cfg(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("cfg.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
 #[allow(dead_code)]
 pub const FILE_LOG_NAME: &str = "FM27EngineTuner.log";
 

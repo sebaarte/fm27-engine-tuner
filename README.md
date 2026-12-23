@@ -194,6 +194,18 @@ Edit the newgen generator data decoded in [`docs/newgen-mechanism.fr.md`](docs/n
 
 ---
 
+### 8. Market Value (`Ctrl+8`, `market.cfg`, Windows x64)
+
+Use **Apply to FM27** to deploy the updated plugin. Open **Market Value**, select **Save market.cfg**, then restart FM27. The default preset, **Ability first**, is selected for a new setup. It does not change your game until you save it. FM updates each player's value on the next valuation, not immediately on loading a save.
+
+**Country price retained** keeps 20% of FM's local base price by default. The remaining 80% comes from a common price scale. The tuner first blends current ability (CA), potential ability (PA) and current reputation with relative weights of **60 / 25 / 15**. It converts both abilities from 200 to 10,000 points before blending. The [reference scale](crates/core/src/market.rs) interpolates between prices in pounds. It is a tuner preset, not an official FM price table.
+
+The preview uses [four example local prices from FM-Arena](https://fm-arena.com/threads/fm-27-beyond-the-match-engine-player-values-transfers-reputation-and-recruiting.742/post-2131) at 6,500 reputation. With CA and PA both at 130, the preset changes England's £20m base to £8.8m and France's £5.6m to £5.92m. The preview inputs never change player attributes. FM still applies its own position, age, contract, youth and offer rules. The adjusted base is not an asking price or a guaranteed transfer fee.
+
+**Restore FM pricing:** select **Original FM**, save `market.cfg` and restart. Removing `BepInEx/plugins/FM27EngineTuner/market.cfg` before startup also restores the original calculation. This file is separate from `levers.cfg` and its presets. The plugin skips the change on unrecognized builds, altered code or invalid settings. On FM27 27.2.1 Windows x64, check `FM27EngineTuner.log` for `Market value: installed` and `Market value: first base price adjusted` on a test save.
+
+---
+
 ## Core Engine Tuning: Attribute Curves & Cross-Attribute Mixing
 
 Vanilla FM27 flattens technical and mental separation through three stacked mechanics:
@@ -281,7 +293,7 @@ After a match, open `FM27EngineTuner.log` in the plugin folder. Healthy runs log
 
 | Log / Status | Meaning & Action |
 |---|---|
-| `Mod Off` *(0 active rules)* | `levers.cfg` is empty/missing (does not disable `heroes.cfg`). Apply a preset for the next match. |
+| `Mod Off` *(0 active rules)* | `levers.cfg` is empty/missing (does not disable `heroes.cfg` or `market.cfg`). Apply a preset for the next match. |
 | Option C replay cache: `RAM-only` | If the disk cache is unavailable, Option C automatically uses memory only. The core hooks keep running. |
 | `Ignored invalid heroes.cfg` | Syntax/range error in `heroes.cfg`; Hero Mode safely disables at startup (or keeps last valid roster on reload) without affecting `levers.cfg`. |
 | `[ERROR]` naming `realfootball_native.dll` | Conflicting match-engine hook loaded; FM27 Engine Tuner auto-disabled cleanly to prevent double-remapping. Remove the conflict from `BepInEx\plugins\` and restart FM27. |

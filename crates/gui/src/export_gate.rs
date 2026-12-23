@@ -31,6 +31,8 @@ fn reserved(path: &Path) -> bool {
         path.file_name().and_then(|name| name.to_str()),
         Some(
             "heroes.cfg"
+                | "market.cfg"
+                | "market.cfg.tmp"
                 | "heroes.cfg.tmp"
                 | "heroes.cfg.bak"
                 | "heroes.cfg.lock"

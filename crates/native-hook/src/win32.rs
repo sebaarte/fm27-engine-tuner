@@ -119,8 +119,34 @@ unsafe extern "system" {
         fl_allocation_type: u32,
         fl_protect: u32,
     ) -> *mut c_void;
+    pub fn VirtualFree(lp_address: *mut c_void, dw_size: usize, dw_free_type: u32) -> i32;
     pub fn FlushInstructionCache(h_process: *mut c_void, lp_base_address: *const c_void, dw_size: usize) -> i32;
     pub fn GetCurrentProcess() -> *mut c_void;
+}
+
+/// Check both the on-disk build and the mapped instructions a fixed-RVA hook relies on.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn verify_fm2721_code(base: usize, regions: &[(usize, usize, &str)]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    const DLL_SHA: &str = "56f41570fc37ef339e31fa95646b5247c1c3d7fe2aea69f701a43d17783eb0e5";
+    let dll = module_path_for_address(base).ok_or("cannot identify the loaded game_plugin.dll")?;
+    let mut dll = std::fs::File::open(dll).map_err(|e| format!("cannot open game_plugin.dll: {e}"))?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut dll, &mut hash).map_err(|e| format!("cannot hash game_plugin.dll: {e}"))?;
+    if format!("{:x}", hash.finalize()) != DLL_SHA {
+        return Err("unsupported game_plugin.dll; expected FM27 27.2.1 Windows x64".into());
+    }
+    for &(rva, len, expected) in regions {
+        let addr = base + rva;
+        if !is_range_readable(addr, len) || !is_address_executable(addr) {
+            return Err(format!("code at RVA {rva:#x} is not readable/executable"));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, len) };
+        if format!("{:x}", Sha256::digest(bytes)) != expected {
+            return Err(format!("code at RVA {rva:#x} differs from the verified build"));
+        }
+    }
+    Ok(())
 }
 
 /// Returns `true` if a Win32 memory protection value permits safe reading without triggering

@@ -238,6 +238,8 @@ fn all_four_exports_reject_reserved_targets_before_any_writes() {
     let dir = f.root.join("target");
     for lang in Lang::ALL {
         for name in [
+            "market.cfg",
+            "MARKET.CFG.TMP",
             "heroes.cfg",
             "HEROES.CFG",
             "heroes.cfg.tmp",

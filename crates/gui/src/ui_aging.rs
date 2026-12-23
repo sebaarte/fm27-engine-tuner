@@ -32,11 +32,7 @@ pub fn read_aging_cfg(path: &Path) -> Result<Option<AgingConfig>, String> {
 
 /// Writes through a sibling temp file so the hook never polls a half-written file.
 pub fn write_aging_cfg(path: &Path, cfg: AgingConfig) -> std::io::Result<()> {
-    let tmp = path.with_extension("cfg.tmp");
-    std::fs::write(&tmp, cfg.clamped().serialize())?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    crate::packager::write_sibling_cfg(path, &cfg.clamped().serialize())
 }
 
 #[derive(Clone, Copy)]
