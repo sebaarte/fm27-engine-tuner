@@ -153,6 +153,43 @@ Optional BepInEx 6 UI Toolkit addon to manage `heroes.cfg` inside FM27 without a
 - **Auto-Optimize & Safety Guards**: Importing `levers.cfg` / `.zip` / `.rfpreset.json` keeps custom mix sources, brings disallowed over-100 caps back to `<= 100`, normalizes non-unit positive mix totals to `100%` and repairs ineffective over-100 rules. If repaired, press `Ctrl+Z` once for the original import and twice to revert. Clean imports, including R19, stay unchanged and take one undo. Also available: **Match-State Preview** (`Fresh 100%` / `50% Cond` / `50% + OOP`) plus a 3-point `realfootball_native` coexistence guard.
 - **macOS Apple Silicon (v2.3+)**: native GPUI + Metal 3D Sandbox using `StandaloneOSX` assets, plus `libfm27_engine_hook.dylib` with full Star Gate, Star Boost, Hero Mode, and Option C AI Role Isolation.
 
+### 6. Physical Decline & Natural Fitness (`Ctrl+6`, `aging.cfg`, Windows)
+
+Open **Aging** (`Ctrl+6`), adjust the three settings on the left or pick a preset, then **Apply to game**. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the updated mod first). The running game reloads them within about 1 s.
+
+| Setting | Range | Effect |
+|---|---|---|
+| `physical_decline_pct` | `0–300` (default `100`) | Share of the game's own physical loss that is kept. `100` = vanilla, `0` = no physical decline, `200` = twice as fast. |
+| `natural_fitness_influence_pct` | `0–100` (default `0`) | Extra weight of Natural Fitness on that loss, applied **on top of** FM's own Natural Fitness effect. Multiplier = `1 + influence × (10.5 − NF) / 9.5` (NF on the 1–20 scale). At `100`, NF 20 cancels the loss and NF 1 doubles it. |
+| `attribute_level_influence_pct` | `0–100` (default `0`) | **Rating influence**: each attribute declines faster above 10.5 and slower below it. Multiplier = `1 + influence × (rating − 10.5) / 9.5`. Missing in an older file means off. |
+
+The three factors multiply. Each influence is its percentage divided by 100. **By rating** sets the rate to 100%, extra NF influence to 0% and rating influence to 50%. A rating of 20 then loses 1.5 times the baseline amount and a rating of 1 has a factor of 0.5. The tuner recalculates each attribute's factor from its own pre-loss level (raw value divided by five, minimum 1), so the effect changes as it falls.
+
+**Season preview:** Choose a starting rating, fixed Natural Fitness and assumed baseline loss in rating points per season. These inputs only change the preview. The default of 1 point per season is an example, **not a measured FM rate**. The chart compares mean ratings over 10 seasons for your edits, the unmodified baseline and the saved file if different. **Lost** is cumulative loss from the starting rating with your edits.
+
+Each simulated day has an independent chance of a one-unit raw loss (0.2 rating points), set to match the chosen baseline over 365 days before the rating floor. The preview weights every possible rating and stochastic rounding outcome by its probability, updating the level factor after each drop. It models losses only, not a specific player's development or injuries.
+
+How it works:
+- FM27's daily `PERSON_PROGRESSION_MANAGER` handler goes through every person. For anyone whose **Freeze attributes** flag is not set, it calls one per-person progression routine. This is the only gameplay check of that flag.
+- The hook redirects that single call through a nearby stub (it finds the call site by signature, so no fixed address is needed). It reads the player's attribute block (`person − 0x130`: 15 positions plus 54 attributes) before and after the call.
+- It then rescales only the **decreases** of Acceleration, Strength, Stamina, Pace, Jumping Reach, Balance, Agility and Natural Fitness. Fractional losses are rounded randomly, so the average matches your setting.
+- Gains, technical and mental attributes, CA and PA are never changed.
+
+FM's own decline formula is not patched directly. It is a large routine that changes attributes through virtual calls and mixes in randomness, so the tuner scales its result instead.
+
+The log shows `Physical decline hook installed …` when the game starts, `Physical decline: X% …` on each reload, and the first 25 changed players with `before->after (game …)` values. Test it on a throwaway save.
+
+---
+
+### 7. Newgen Generation Editor (`Ctrl+7`)
+
+Edit the newgen generator data decoded in [`docs/newgen-mechanism.fr.md`](docs/newgen-mechanism.fr.md):
+- **Templates**: the 1,172 role templates read from FM27 27.2.1 (role, position category, zone, height class, dominant attribute group, draw weight, 54 attribute multipliers). Filter by position / zone / height, see the live role mix, edit, duplicate, add or delete templates, and give them names. Every template also gets a readable generated name such as *Technical Winger – Speedster*.
+- **Probability distributions**: secondary-position cascades (AMR / AML), strong-foot chances, the roles that swap feet (inverted wingers / full-backs), weak-foot constants with an exact rating preview, height classes and later retouches — with the resulting left-footed AMR table recomputed live.
+- **Storage**: `Save` writes `%APPDATA%\FM27EngineTuner\newgen_templates.csv` and `newgen_params.cfg`; CSV import/export uses the same `;` layout as the original export (plus `nom`, `nom_auto`). `Ctrl+Z` / `Ctrl+Y` undo within the tab.
+- **In-game deployment**: on the verified Windows x64 build of FM27 27.2.1, install the updated plugin, then use **Deploy templates** and restart FM27. It writes `newgen_templates.csv` next to `levers.cfg`. The hook uses the deployed rows (including added and removed rows), weights, roles, zones, height classes and multipliers for future generation. A zero-weight row is excluded. Check `FM27EngineTuner.log` for activation or rejection. To restore vanilla, remove the deployed CSV or deploy the vanilla table, then restart FM27.
+- **Preview only**: display names, the manually selected dominant group, and the editable generator constants are not deployed. FM27 derives the actual dominant group from multipliers. Previously generated players are not edited.
+
 ---
 
 ## Core Engine Tuning: Attribute Curves & Cross-Attribute Mixing

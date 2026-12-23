@@ -6,6 +6,7 @@
 //! - [`fm27_hook_live_flair_boosts`]
 //! - [`fm27_hook_hero_boosts`]
 
+pub mod aging_hook;
 pub mod flair_boost;
 pub mod hero_runtime;
 pub mod hook;
@@ -20,6 +21,8 @@ use macos_mem as memory;
 #[cfg(windows)]
 use win32 as memory;
 pub mod match_cache;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod newgen_runtime;
 pub mod panel_api;
 pub mod panel_codec;
 pub mod panel_json;
@@ -32,6 +35,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use hot_reload::{HotConfig, HotHeroConfig};
+
+/// Signals startup support for the deployed Newgens template CSV.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_templates_version() -> u32 {
+    1
+}
 
 /// Return codes for [`fm27_hook_start`].
 pub const HOOK_START_OK: i32 = 0;
@@ -164,6 +174,7 @@ pub unsafe extern "C" fn fm27_hook_start(
             return HOOK_START_ALREADY_STARTED;
         }
         let _ = hook::init_hot_hero_config(hot_hero);
+        aging_hook::init_config(&cfg_path);
 
         let spawn_res = std::thread::Builder::new()
             .name("fm27-tuner-hook".to_string())
@@ -289,6 +300,10 @@ fn install_hooks(
     if hook::is_disabled() {
         return Ok(None);
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Err(reason) = newgen_runtime::install(target.module_base, cache_path) {
+        logger::warn(&format!("Newgens: keeping vanilla generation: {reason}"));
+    }
     if ext_supported {
         #[cfg(windows)]
         let pressing = unsafe {
@@ -332,6 +347,10 @@ fn install_hooks(
     }
     if hook::is_disabled() {
         return Ok(None);
+    }
+    #[cfg(windows)]
+    if let Err(e) = unsafe { aging_hook::install(target.module_base) } {
+        logger::warn(&format!("Optional physical decline hook unavailable (aging.cfg ignored): {e}"));
     }
     #[cfg(windows)]
     unsafe {
@@ -492,6 +511,7 @@ fn run_background_maintenance_loop() {
                 );
             }
             hook::poll_configs_once();
+            aging_hook::poll_config();
         }
     }
 }

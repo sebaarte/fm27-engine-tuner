@@ -15,6 +15,8 @@ pub(crate) fn nav_tab_label(target: Workspace, lang: Lang) -> &'static str {
         Workspace::Hero => star_text::text(StarText::WsHero, lang),
         Workspace::Sandbox => pick(lang, "沙盒", "沙盒", "Sandbox", "샌드박스", "サンドボックス"),
         Workspace::AnimLib => pick(lang, "動作庫", "动作库", "Move Library", "동작 라이브러리", "動作ライブラリ"),
+        Workspace::Aging => pick(lang, "衰退", "衰退", "Aging", "노화", "衰え"),
+        Workspace::Newgen => pick(lang, "新生球員", "新生球员", "Newgens", "유망주 생성", "ニューゲン"),
     }
 }
 
@@ -205,7 +207,7 @@ impl TunerApp {
                         .text_size(u(10.5))
                         .text_color(c(tok::MUTED))
                         .whitespace_nowrap()
-                        .child("Ctrl 1–5"),
+                        .child("Ctrl 1–6"),
                 )
             })
             .into_any_element()
@@ -265,6 +267,14 @@ impl TunerApp {
             }
             Workspace::AnimLib => {
                 let (dot1, dot2, badge, detail) = self.anim_nav_status();
+                NavTabView { target, label, dots: [Some(dot1), dot2], badge, tip: format!("{label} · {shortcut} · {detail}") }
+            }
+            Workspace::Aging => {
+                let (dots, detail) = self.aging_nav_status();
+                NavTabView { target, label, dots, badge: None, tip: format!("{label} · {shortcut} · {detail}") }
+            }
+            Workspace::Newgen => {
+                let (dot1, dot2, badge, detail) = self.newgen_nav_status();
                 NavTabView { target, label, dots: [Some(dot1), dot2], badge, tip: format!("{label} · {shortcut} · {detail}") }
             }
         }
@@ -391,11 +401,11 @@ mod tests {
     #[test]
     fn nav_labels_match_spec_across_five_languages() {
         let expected = [
-            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫"]),
-            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库"]),
-            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library"]),
-            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리"]),
-            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ"]),
+            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫", "衰退", "新生球員"]),
+            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库", "衰退", "新生球员"]),
+            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library", "Aging", "Newgens"]),
+            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리", "노화", "유망주 생성"]),
+            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ", "衰え", "ニューゲン"]),
         ];
         for (lang, row) in expected {
             for (ws, label) in Workspace::ALL.into_iter().zip(row) {

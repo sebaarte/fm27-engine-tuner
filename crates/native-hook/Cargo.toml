@@ -10,3 +10,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 fm27-tuner-core = { path = "../core" }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+sha2 = "0.10"

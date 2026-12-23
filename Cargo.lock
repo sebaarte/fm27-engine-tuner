@@ -1734,6 +1734,7 @@ name = "fm27-engine-hook"
 version = "2.3.3"
 dependencies = [
  "fm27-tuner-core",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@ use gpui::{
     canvas, point, prelude::*, px, quad, size,
 };
 
-fn stroke_line(window: &mut Window, p0: Point<Pixels>, p1: Point<Pixels>, width: f32, color: Hsla) {
+pub(crate) fn stroke_line(window: &mut Window, p0: Point<Pixels>, p1: Point<Pixels>, width: f32, color: Hsla) {
     let mut b = PathBuilder::stroke(px(width));
     b.move_to(p0);
     b.line_to(p1);
@@ -14,7 +14,7 @@ fn stroke_line(window: &mut Window, p0: Point<Pixels>, p1: Point<Pixels>, width:
     }
 }
 
-fn stroke_dashed_line(
+pub(crate) fn stroke_dashed_line(
     window: &mut Window,
     p0: Point<Pixels>,
     p1: Point<Pixels>,
@@ -49,7 +49,7 @@ fn stroke_dashed_line(
     }
 }
 
-fn paint_circle(window: &mut Window, cx: f32, cy: f32, radius: f32, color: Hsla) {
+pub(crate) fn paint_circle(window: &mut Window, cx: f32, cy: f32, radius: f32, color: Hsla) {
     let r = px(radius);
     let mut b = PathBuilder::fill();
     b.move_to(point(px(cx + radius), px(cy)));
@@ -73,7 +73,7 @@ fn paint_circle(window: &mut Window, cx: f32, cy: f32, radius: f32, color: Hsla)
     }
 }
 
-fn paint_ring(window: &mut Window, cx: f32, cy: f32, radius: f32, stroke_w: f32, color: Hsla) {
+pub(crate) fn paint_ring(window: &mut Window, cx: f32, cy: f32, radius: f32, stroke_w: f32, color: Hsla) {
     let r = px(radius);
     let mut b = PathBuilder::stroke(px(stroke_w));
     b.move_to(point(px(cx + radius), px(cy)));
@@ -97,15 +97,15 @@ fn paint_ring(window: &mut Window, cx: f32, cy: f32, radius: f32, stroke_w: f32,
 }
 
 #[derive(Clone, Copy)]
-struct LabelStyle {
-    font_size: f32,
-    line_height: f32,
-    family: &'static str,
-    color: u32,
-    right_align: bool,
+pub(crate) struct LabelStyle {
+    pub(crate) font_size: f32,
+    pub(crate) line_height: f32,
+    pub(crate) family: &'static str,
+    pub(crate) color: u32,
+    pub(crate) right_align: bool,
 }
 
-fn paint_label(
+pub(crate) fn paint_label(
     window: &mut Window,
     cx: &mut App,
     text: &str,

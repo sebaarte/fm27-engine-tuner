@@ -1,6 +1,7 @@
 use crate::anim_desk::AnimDesk;
 use crate::compare_desk::CompareDesk;
 use crate::hero_desk::HeroDesk;
+use crate::newgen_desk::NewgenDesk;
 use crate::sandbox_desk::SandboxDesk;
 use crate::stage3d_host::Stage3dHost;
 use crate::star_desk::StarDesk;
@@ -15,7 +16,7 @@ pub fn setting_change_count(a: &LeverConfig, b: &LeverConfig) -> usize {
     usize::from(a.scope != b.scope) + star_change_count(&a.star_flair, &b.star_flair)
 }
 
-/// Workspaces in top navigation and Ctrl+1..5 shortcut order.
+/// Workspaces in top navigation and Ctrl+1..7 shortcut order.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Workspace {
     #[default]
@@ -24,19 +25,23 @@ pub enum Workspace {
     Hero,
     Sandbox,
     AnimLib,
+    Aging,
+    Newgen,
 }
 
 impl Workspace {
-    /// The five destinations in keyboard shortcut order.
-    pub const ALL: [Self; 5] = [
+    /// The seven destinations in keyboard shortcut order.
+    pub const ALL: [Self; 7] = [
         Self::Attr,
         Self::Star,
         Self::Hero,
         Self::Sandbox,
         Self::AnimLib,
+        Self::Aging,
+        Self::Newgen,
     ];
 
-    /// Resolves the exact Ctrl+1 through Ctrl+5 shortcuts.
+    /// Resolves the exact Ctrl+1 through Ctrl+7 shortcuts.
     pub fn from_ctrl_digit(key: &str) -> Option<Self> {
         match key {
             "1" => Some(Self::Attr),
@@ -44,11 +49,13 @@ impl Workspace {
             "3" => Some(Self::Hero),
             "4" => Some(Self::Sandbox),
             "5" => Some(Self::AnimLib),
+            "6" => Some(Self::Aging),
+            "7" => Some(Self::Newgen),
             _ => None,
         }
     }
 
-    /// 1-based Ctrl shortcut digit (`1..=5`).
+    /// 1-based Ctrl shortcut digit (`1..=7`).
     pub fn ctrl_digit(self) -> u8 {
         match self {
             Self::Attr => 1,
@@ -56,7 +63,14 @@ impl Workspace {
             Self::Hero => 3,
             Self::Sandbox => 4,
             Self::AnimLib => 5,
+            Self::Aging => 6,
+            Self::Newgen => 7,
         }
+    }
+
+    /// Three-column workbench layout (top nav + rail/bench/dossier), as opposed to the free stages.
+    pub fn is_workbench(self) -> bool {
+        !matches!(self, Self::Sandbox | Self::AnimLib)
     }
 }
 
@@ -69,6 +83,7 @@ pub struct Workspaces {
     pub compare: CompareDesk,
     pub sandbox: SandboxDesk,
     pub anim: AnimDesk,
+    pub newgen: NewgenDesk,
     pub stage3d: Rc<RefCell<Stage3dHost>>,
     pub sianim_patch: SianimPatchConfig,
     pub hold_gen: u64,
@@ -121,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_digits_cover_five_workspaces_and_keep_star_selection_and_drafts() {
+    fn ctrl_digits_cover_all_workspaces_and_keep_star_selection_and_drafts() {
         let mut ws = Workspaces::default();
         assert_eq!(ws.active, Workspace::Attr);
         assert_eq!(
@@ -132,6 +147,8 @@ mod tests {
                 Workspace::Hero,
                 Workspace::Sandbox,
                 Workspace::AnimLib,
+                Workspace::Aging,
+                Workspace::Newgen,
             ]
         );
         let cell = CellRef {
@@ -146,13 +163,15 @@ mod tests {
             ("3", Workspace::Hero),
             ("4", Workspace::Sandbox),
             ("5", Workspace::AnimLib),
+            ("6", Workspace::Aging),
+            ("7", Workspace::Newgen),
         ] {
             ws.active = Workspace::from_ctrl_digit(digit).unwrap();
             assert_eq!(ws.active, workspace);
             assert_eq!(workspace.ctrl_digit().to_string(), digit);
         }
         assert_eq!(Workspace::from_ctrl_digit("0"), None);
-        assert_eq!(Workspace::from_ctrl_digit("6"), None);
+        assert_eq!(Workspace::from_ctrl_digit("8"), None);
         assert_eq!(Workspace::from_ctrl_digit("12"), None);
         assert_eq!(ws.star.selected(), Some(cell));
         assert_eq!(ws.star.draft_text(cell), Some("210"));
