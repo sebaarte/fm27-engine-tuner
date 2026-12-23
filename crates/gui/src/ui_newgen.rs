@@ -2,7 +2,10 @@
 //! and the generator's probability constants, with live derived distributions.
 
 use crate::app::{EditTarget, ToastKind, TunerApp};
-use crate::newgen_desk::{MAX_VISIBLE_ROWS, NewgenField, NewgenView, TemplateState};
+use crate::newgen_desk::{
+    NewgenField, NewgenView, OverviewBy, OverviewKey, TemplateFilters, TemplateResults,
+    TemplateSort, TemplateState, TemplateStatus, WeightEdit,
+};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{StepView, card, card_title, error_summary_box, note, ring, topbar_pill};
 use crate::ui_ws_switch::{bench_frame, dossier_frame, rail_context_head, rail_frame};
@@ -14,7 +17,7 @@ use fm27_tuner_core::newgen::{
 };
 use fm27_tuner_core::newgen_names::{category_name, group_name, region_name, role_name, size_class_name};
 use fm27_tuner_core::Lang;
-use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, Stateful, div, prelude::*, relative};
+use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, ScrollStrategy, SharedString, Stateful, div, prelude::*, relative, uniform_list};
 
 const FEET_SLOTS: [i32; 2] = [39, 40];
 
@@ -92,7 +95,7 @@ impl TunerApp {
         cx.notify();
     }
 
-    fn newgen_save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn newgen_save(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         let issues = self.ws.newgen.params.issues();
         if let Some(first) = issues.first() {
@@ -220,6 +223,18 @@ impl TunerApp {
         cx.notify();
     }
 
+    fn newgen_filter(&mut self, update: impl FnOnce(&mut TemplateFilters), cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        self.ws.newgen.update_filters(update);
+        cx.notify();
+    }
+
+    fn newgen_drill_down(&mut self, key: &OverviewKey, size: Option<u8>, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        self.ws.newgen.drill_down(key, size);
+        cx.notify();
+    }
+
     fn newgen_step(&mut self, field: NewgenField, up: bool, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         self.ws.newgen.step_field(field, up);
@@ -291,7 +306,7 @@ impl TunerApp {
             id: SharedString::from(format!("ng-step-{field:?}")),
             placeholder: buffer.as_deref().is_some_and(str::is_empty),
             editing: buffer.is_some(),
-            text: buffer.unwrap_or_else(|| desk.format_field(field)),
+            text: buffer.filter(|s| !s.is_empty()).unwrap_or_else(|| desk.format_field(field)),
             typable: true,
             selected: false,
             changed,
@@ -300,8 +315,10 @@ impl TunerApp {
             can_up: value.is_some_and(|v| v + step <= hi + 1e-9 || v < hi),
         };
         div()
+            .id(SharedString::from(format!("ng-control-{field:?}")))
             .flex_none()
             .w(u(112.))
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.render_step_field(
                 view,
                 move |this, _, _, cx| this.newgen_step(field, false, cx),
@@ -428,6 +445,7 @@ impl TunerApp {
     fn rail_row(&self, id: SharedString, label: String, count: Option<usize>, on: bool) -> Stateful<Div> {
         div()
             .id(id)
+            .flex_none()
             .mx(u(8.))
             .h(u(26.))
             .px(u(8.))
@@ -444,8 +462,10 @@ impl TunerApp {
             .children(count.map(|n| div().flex_none().font_family(FONT_MONO).text_size(u(10.5)).text_color(c(tok::MUTED)).child(n.to_string())))
     }
 
-    pub(crate) fn render_newgen_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_newgen_rail(&self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
         let desk = &self.ws.newgen;
+        let f = &desk.filters;
+        let browsing = desk.view != NewgenView::Distributions;
         let lang = self.lang;
         let all = self.t("全部", "全部", "All", "전체", "すべて");
         let sub = match lang {
@@ -457,6 +477,7 @@ impl TunerApp {
         };
         let views = [
             (NewgenView::Templates, self.t("模板", "模板", "Templates", "템플릿", "テンプレート"), self.t("角色、權重、屬性倍率與名稱", "角色、权重、属性倍率与名称", "Roles, weights, attribute multipliers and names", "역할, 가중치, 능력치 배율, 이름", "役割・重み・能力倍率・名前")),
+            (NewgenView::Overview, self.t("總覽", "总览", "Overview", "개요", "一覧"), self.t("依位置、地區或角色比較身高分級", "按位置、地区或角色比较身高分级", "Compare height classes by position, zone or role", "포지션·지역·역할별 키 등급 비교", "ポジション・地域・役割別の身長分布")),
             (NewgenView::Distributions, self.t("機率分佈", "概率分布", "Probability distributions", "확률 분포", "確率分布"), self.t("次要位置、慣用腳、弱腳、身高與修正", "次要位置、惯用脚、弱脚、身高与修正", "Secondary positions, feet, weak foot, height, retouches", "보조 포지션, 주발, 약발, 키, 보정", "サブポジション・利き足・逆足・身長・補正")),
         ];
         let view_rows: Vec<AnyElement> = views
@@ -470,62 +491,54 @@ impl TunerApp {
                     move |this, _, _, cx| {
                         this.commit_active_edit_buffer();
                         this.ws.newgen.view = v;
+                        this.ws.newgen.bulk_open = false;
+                        this.ws.newgen.armed_delete = None;
+                        this.ws.newgen.armed_reset = false;
+                        this.ws.newgen.armed_elite = false;
                         cx.notify();
                     },
                     cx,
                 )
             })
             .collect();
-        let count_cat = |cat: Option<PosCategory>| desk.templates.iter().filter(|t| cat.is_none_or(|c| t.category == c)).count();
         let mut cat_rows: Vec<AnyElement> = vec![self
-            .rail_row("ng-cat-all".into(), all.to_owned(), Some(count_cat(None)), desk.cat_filter.is_none())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.commit_active_edit_buffer();
-                this.ws.newgen.cat_filter = None;
-                cx.notify();
-            }))
+            .rail_row("ng-cat-all".into(), all.to_owned(), Some(results.categories.values().sum()), f.category.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.newgen_filter(|f| f.category = None, cx)))
             .into_any_element()];
         for cat in PosCategory::EDITABLE {
             cat_rows.push(
                 self.rail_row(
                     SharedString::from(format!("ng-cat-{cat:?}")),
                     format!("{} · {}", cat.code(), category_name(cat, lang)),
-                    Some(count_cat(Some(cat))),
-                    desk.cat_filter == Some(cat),
+                    Some(results.categories.get(&cat).copied().unwrap_or(0)),
+                    f.category == Some(cat),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.commit_active_edit_buffer();
-                    if this.ws.newgen.cat_filter != Some(cat) {
-                        this.ws.newgen.selected = None;
-                    }
-                    this.ws.newgen.cat_filter = Some(cat);
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.newgen_filter(|f| f.category = Some(cat), cx)))
                 .into_any_element(),
             );
         }
         let mut region_rows: Vec<AnyElement> = vec![self
-            .rail_row("ng-region-all".into(), all.to_owned(), None, desk.region_filter.is_none())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ws.newgen.region_filter = None;
-                cx.notify();
-            }))
+            .rail_row("ng-region-all".into(), all.to_owned(), browsing.then(|| results.regions.values().sum()), f.region.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.newgen_filter(|f| f.region = None, cx)))
             .into_any_element()];
         for r in desk.regions() {
-            let n = desk.templates.iter().filter(|t| t.region == r && desk.cat_filter.is_none_or(|c| t.category == c)).count();
+            let n = results.regions.get(&r).copied().unwrap_or(0);
             region_rows.push(
-                self.rail_row(SharedString::from(format!("ng-region-{r}")), region_name(r, lang), Some(n), desk.region_filter == Some(r))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ws.newgen.region_filter = Some(r);
-                        cx.notify();
-                    }))
+                self.rail_row(SharedString::from(format!("ng-region-{r}")), region_name(r, lang), browsing.then_some(n), f.region == Some(r))
+                    .on_click(cx.listener(move |this, _, _, cx| this.newgen_filter(|f| f.region = Some(r), cx)))
                     .into_any_element(),
             );
         }
         let (short, medium) = self.height_bounds();
         let mut size_labels: Vec<SharedString> = vec![all.into()];
         size_labels.extend([format!("≤{short}"), format!("{}–{medium}", short + 1), format!("≥{}", medium + 1)].map(SharedString::from));
-        let size_active = desk.size_filter.map_or(0, |s| s as usize + 1);
+        let size_active = f.size.map_or(0, |s| s as usize + 1);
+        let groups = DOMINANT_GROUPS.map(|g| {
+            chip(format!("ng-filter-group-{g}"), group_name(g, lang), f.group == Some(g))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.newgen_filter(|f| f.group = (f.group != Some(g)).then_some(g), cx);
+                }))
+        });
         rail_frame()
             .child(rail_context_head(self.t("新生球員生成", "新生球员生成", "Newgen generation", "유망주 생성", "ニューゲン生成"), sub))
             .child(
@@ -537,21 +550,24 @@ impl TunerApp {
                     .pb(u(12.))
                     .flex()
                     .flex_col()
-                    .child(div().px(u(8.)).flex().flex_col().gap(u(4.)).children(view_rows))
-                    .child(section_label(self.t("位置類別", "位置类别", "Position", "포지션", "ポジション")))
-                    .children(cat_rows)
+                    .child(div().flex_none().px(u(8.)).flex().flex_col().gap(u(4.)).children(view_rows))
+                    .when(browsing, |d| d
+                        .child(section_label(self.t("位置類別", "位置类别", "Position", "포지션", "ポジション")))
+                        .children(cat_rows))
                     .child(section_label(self.t("身高", "身高", "Height", "키", "身長")))
-                    .child(div().px(u(8.)).child(self.render_seg_control(
+                    .child(div().flex_none().px(u(8.)).child(self.render_seg_control(
                         "ng-size",
                         &size_labels,
                         size_active,
                         26.,
                         |this, i, _, cx| {
-                            this.ws.newgen.size_filter = i.checked_sub(1).map(|s| s as u8);
-                            cx.notify();
+                            this.newgen_filter(|f| f.size = i.checked_sub(1).map(|s| s as u8), cx);
                         },
                         cx,
                     )))
+                    .when(browsing, |d| d
+                        .child(section_label(self.t("主導屬性組", "主导属性组", "Dominant group", "주요 그룹", "主要グループ")))
+                        .child(div().flex_none().px(u(8.)).flex().flex_wrap().gap(u(4.)).children(groups)))
                     .child(section_label(self.t("地區", "地区", "Zone", "지역", "地域")))
                     .children(region_rows),
             )
@@ -567,12 +583,11 @@ impl TunerApp {
     // Bench
     // -----------------------------------------------------------------------------------------
 
-    pub(crate) fn render_newgen_bench(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let lang = self.lang;
-        self.ws.newgen.names(lang);
+    pub(crate) fn render_newgen_bench(&mut self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
         let issues: Vec<String> = self.ws.newgen.params.issues().into_iter().map(|i| self.newgen_issue_text(i)).collect();
         let body = match self.ws.newgen.view {
-            NewgenView::Templates => self.render_newgen_templates(cx),
+            NewgenView::Templates => self.render_newgen_templates(results, cx),
+            NewgenView::Overview => self.render_newgen_overview(results, cx),
             NewgenView::Distributions => self.render_newgen_distributions(cx),
         };
         let (subtitle, title) = match self.ws.newgen.view {
@@ -585,6 +600,10 @@ impl TunerApp {
                     "確率は同じポジション・地域・身長区分内の比率です。サブポジションとユース担当者の絞り込みで変わります。",
                 ),
                 self.t("新生球員模板", "新生球员模板", "Newgen templates", "유망주 템플릿", "ニューゲンテンプレート"),
+            ),
+            NewgenView::Overview => (
+                self.t("數字為模板數量。點選列名或身高格以編輯對應模板。", "数字为模板数量。点击行名或身高格以编辑对应模板。", "Counts include zero weights. Pick a row label or height cell to edit those templates.", "가중치 0도 포함합니다. 행 이름이나 키 칸을 눌러 해당 템플릿을 편집하세요.", "重み 0 も含む件数です。行名か身長のセルを選ぶと該当テンプレートを編集できます。"),
+                self.t("模板總覽", "模板总览", "Template overview", "템플릿 개요", "テンプレート一覧"),
             ),
             NewgenView::Distributions => (
                 self.t(
@@ -610,6 +629,7 @@ impl TunerApp {
                     .child(div().text_size(u(12.)).text_color(c(tok::MUTED)).child(subtitle)),
             )
             .when(!issues.is_empty(), |d| d.child(error_summary_box(err_head, issues)))
+            .when(self.ws.newgen.view != NewgenView::Distributions, |d| d.child(self.render_ng_filters(results, cx)))
             .child(body)
             .into_any_element()
     }
@@ -635,6 +655,13 @@ impl TunerApp {
                     .on_click(cx.listener(|this, _, _, cx| this.newgen_undo_redo(false, cx)))
                     .child("↶")
                     .child(self.t("復原", "撤销", "Undo", "되돌리기", "元に戻す")),
+            )
+            .child(
+                topbar_pill("ng-redo", false, false)
+                    .when(!desk.can_redo(), |d| d.opacity(0.45))
+                    .on_click(cx.listener(|this, _, _, cx| this.newgen_undo_redo(true, cx)))
+                    .child("↷")
+                    .child(self.t("重做", "重做", "Redo", "다시 실행", "やり直す")),
             )
             .child(div().flex_1())
             .child(
@@ -676,28 +703,156 @@ impl TunerApp {
                     .when(dirty, |d| d.child(div().w(u(6.)).h(u(6.)).rounded(u(999.)).bg(c(tok::WARN))))
                     .child(self.t("儲存", "保存", "Save", "저장", "保存")),
             )
-            .when(cfg!(all(windows, target_arch = "x86_64")), |d| d.child(
-                topbar_pill("ng-deploy", false, false)
-                    .on_click(cx.listener(|this, _, _, cx| this.newgen_deploy_templates(cx)))
-                    .child(self.t("部署新生球員", "部署新生球员", "Deploy Newgens", "유망주 배포", "ニューゲンを配備")),
-            ))
-            .child(if desk.armed_elite {
-                note(self.t(
-                    "菁英預設會取代所有模板及生成規則，並啟用 7.5% 非典型球員。可復原，不會自動部署。",
-                    "精英预设会替换所有模板和生成规则，并启用 7.5% 非典型球员。可撤销，不会自动部署。",
-                    "Elite replaces all templates and generation rules, including 7.5% atypical profiles. You can undo it. It won’t deploy automatically.",
-                    "엘리트 설정은 모든 템플릿과 생성 규칙을 교체하고 비정형 선수 7.5%를 활성화합니다. 되돌릴 수 있으며 자동 배포되지 않습니다.",
-                    "全テンプレートと生成ルールを置き換え、個性派選手を7.5%で有効にします。元に戻せます。自動配備はしません。",
-                ).to_owned(), tok::WARN)
-            } else {
-                note(self.t(
-                    "FM27 27.2.1 Windows x64：部署後請重新啟動。",
-                    "FM27 27.2.1 Windows x64：部署后请重启。",
-                    "FM27 27.2.1 Windows x64: restart after deployment.",
-                    "FM27 27.2.1 Windows x64: 배포 후 다시 시작하세요.",
-                    "FM27 27.2.1 Windows x64：配備後に再起動してください。",
-                ).to_owned(), tok::MUTED)
-            })
+            .child(div().w_full().flex().gap(u(8.)).items_center()
+                .child(div().flex_1().min_w_0().child(if desk.armed_elite {
+                    note(self.t(
+                        "菁英預設會取代所有模板及生成規則，並啟用 7.5% 非典型球員。可復原，不會自動部署。",
+                        "精英预设会替换所有模板和生成规则，并启用 7.5% 非典型球员。可撤销，不会自动部署。",
+                        "Elite replaces all templates and generation rules, including 7.5% atypical profiles. You can undo it. It won’t deploy automatically.",
+                        "엘리트 설정은 모든 템플릿과 생성 규칙을 교체하고 비정형 선수 7.5%를 활성화합니다. 되돌릴 수 있으며 자동 배포되지 않습니다.",
+                        "全テンプレートと生成ルールを置き換え、個性派選手を7.5%で有効にします。元に戻せます。自動配備はしません。",
+                    ).to_owned(), tok::WARN)
+                } else {
+                    note(self.t(
+                        "FM27 27.2.1 Windows x64：部署後重新啟動。名稱、手動分組與常數僅供本機使用。",
+                        "FM27 27.2.1 Windows x64：部署后重启。名称、手动分组与常数仅供本机使用。",
+                        "FM27 27.2.1 Windows x64: restart after deploying. Names, manual groups and constants stay local.",
+                        "FM27 27.2.1 Windows x64: 배포 후 다시 시작하세요. 이름, 수동 그룹, 상수는 로컬 전용입니다.",
+                        "FM27 27.2.1 Windows x64：配備後に再起動。名前、手動グループ、定数はローカル専用です。",
+                    ).to_owned(), tok::MUTED)
+                }))
+                .when(cfg!(all(windows, target_arch = "x86_64")), |d| d.child(
+                    topbar_pill("ng-deploy", false, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.newgen_deploy_templates(cx)))
+                        .child(self.t("部署新生球員", "部署新生球员", "Deploy Newgens", "유망주 배포", "ニューゲンを配備")),
+                )))
+            .into_any_element()
+    }
+
+    fn render_ng_filters(&self, results: &TemplateResults, cx: &mut Context<Self>) -> Div {
+        let desk = &self.ws.newgen;
+        let f = &desk.filters;
+        let statuses = [
+            (TemplateStatus::All, self.t("全部", "全部", "All", "전체", "すべて")),
+            (TemplateStatus::Changed, self.t("有變更", "有变更", "Changed", "변경됨", "変更あり")),
+            (TemplateStatus::Added, self.t("新增", "新增", "Added", "추가됨", "追加")),
+            (TemplateStatus::Disabled, self.t("權重 0", "权重 0", "Weight 0", "가중치 0", "重み 0")),
+        ];
+        let (short, medium) = self.height_bounds();
+        let filter_chip = |id: &'static str, label: String, clear: fn(&mut TemplateFilters)| {
+            chip(id, format!("{label}  ×"), true)
+                .on_click(cx.listener(move |this, _, _, cx| this.newgen_filter(clear, cx)))
+        };
+        let active = [
+            f.category.map(|cat| filter_chip("ng-clear-cat", cat.code().to_owned(), |f| f.category = None)),
+            f.region.map(|r| filter_chip("ng-clear-zone", region_name(r, self.lang), |f| f.region = None)),
+            f.size.map(|s| filter_chip("ng-clear-size", size_class_name(s, short, medium, self.lang), |f| f.size = None)),
+            f.group.map(|g| filter_chip("ng-clear-group", group_name(g, self.lang), |f| f.group = None)),
+            f.role.as_deref().map(|r| filter_chip("ng-clear-role", role_name(r, self.lang), |f| f.role = None)),
+        ];
+        div().flex_none().flex().flex_col().gap(u(6.))
+            .child(div().flex().items_center().gap(u(6.))
+                .child(self.render_text_field(
+                    "ng-search", EditTarget::NewgenSearch, &f.query,
+                    self.t("名稱、角色、地區、#ID…  Ctrl+F", "名称、角色、地区、#ID…  Ctrl+F", "Name, role, zone, #ID…  Ctrl+F", "이름, 역할, 지역, #ID…  Ctrl+F", "名前・役割・地域・#ID…  Ctrl+F"),
+                    28., cx,
+                ))
+                .when(!f.query.is_empty(), |d| d.child(chip("ng-clear-search", "×", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.newgen_filter(|f| f.query.clear(), cx)))))
+                .child(div().flex_none().font_family(FONT_MONO).text_size(u(11.)).text_color(c(tok::MUTED))
+                    .child(format!("{} / {}", results.rows.len(), desk.templates.len())))
+                .child(topbar_pill("ng-clear-filters", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.newgen_filter(|f| *f = TemplateFilters::default(), cx)))
+                    .child(self.t("清除篩選", "清除筛选", "Clear filters", "필터 지우기", "絞り込み解除")))
+                .when(desk.view == NewgenView::Templates, |d| d.child(
+                    topbar_pill("ng-add", false, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_active_edit_buffer();
+                            this.ws.newgen.add_template(None, this.lang);
+                            cx.notify();
+                        }))
+                        .child("+")
+                        .child(self.t("新增模板", "新增模板", "New template", "새 템플릿", "テンプレート追加")),
+                )))
+            .child(div().flex().flex_wrap().items_center().gap(u(4.))
+                .children(statuses.map(|(status, label)| {
+                    chip(format!("ng-status-{status:?}"), label, f.status == status)
+                        .on_click(cx.listener(move |this, _, _, cx| this.newgen_filter(|f| f.status = status, cx)))
+                }))
+                .children(active.into_iter().flatten()))
+            .when(results.rows.is_empty(), |d| d.child(note(self.t(
+                "沒有符合的模板。請清除篩選或修改搜尋文字。", "没有符合的模板。请清除筛选或修改搜索文字。",
+                "No matching templates. Clear filters or change your search.",
+                "일치하는 템플릿이 없습니다. 필터를 지우거나 검색어를 바꾸세요.", "該当するテンプレートがありません。絞り込みを解除するか検索語を変更してください。",
+            ).to_owned(), tok::MUTED)))
+    }
+
+    fn render_newgen_overview(&self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
+        let desk = &self.ws.newgen;
+        let lang = self.lang;
+        let by = desk.overview_by;
+        let labels = [
+            self.t("位置", "位置", "Position", "포지션", "ポジション"),
+            self.t("地區", "地区", "Zone", "지역", "地域"),
+            self.t("角色", "角色", "Role", "역할", "役割"),
+        ];
+        let modes = [OverviewBy::Position, OverviewBy::Zone, OverviewBy::Role];
+        let (short, medium) = self.height_bounds();
+        let headings = [format!("≤ {short}"), format!("{}–{medium}", short + 1), format!("≥ {}", medium + 1)];
+        let groups = desk.overview(&results.rows, by);
+        let peak = groups.values().flat_map(|g| g.heights).max().unwrap_or(0).max(1);
+        let header = div().flex_none().flex().items_center().gap(u(5.)).px(u(8.)).h(u(24.))
+            .text_color(c(tok::SUBTLE)).text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_1().min_w_0().child(format!("{} · cm", labels[by as usize])))
+            .children(headings.map(|h| div().w(u(62.)).flex_none().text_center().child(h)))
+            .child(div().w(u(68.)).flex_none().text_right().child(self.t("總權重", "总权重", "Weight", "가중치", "重み")))
+            .child(div().w(u(57.)).flex_none().text_right().child(self.t("變更", "变更", "Changed", "변경", "変更")));
+        let rows: Vec<_> = groups.into_iter().enumerate().map(|(i, (key, stats))| {
+            let title = match &key {
+                OverviewKey::Position(cat) => format!("{} · {}", cat.code(), category_name(*cat, lang)),
+                OverviewKey::Zone(region) => region_name(*region, lang),
+                OverviewKey::Role(role) => role_name(role, lang),
+            };
+            let group = key.clone();
+            let cells = SIZE_CLASSES.map(|size| {
+                let count = stats.heights[size as usize];
+                let key = key.clone();
+                div().id(SharedString::from(format!("ng-height-{i}-{size}")))
+                    .relative().flex_none().w(u(62.)).h(u(26.)).rounded(u(5.))
+                    .flex().items_center().justify_center().bg(c(tok::SURFACE_SUBTLE))
+                    .when(count == 0, |d| d.text_color(c(tok::GHOST_INK)))
+                    .when(count > 0, |d| d.cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(c(tok::PRIMARY_SOFT)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.newgen_drill_down(&key, Some(size), cx)))
+                        .child(div().absolute().left_0().bottom_0().h(u(3.)).rounded(u(2.))
+                            .w(relative(count as f32 / peak as f32)).bg(c(tok::PRIMARY))))
+                    .child(count.to_string())
+            });
+            div().flex_none().flex().items_center().gap(u(5.)).px(u(8.)).h(u(39.))
+                .border_b_1().border_color(c(tok::GRID)).font_family(FONT_MONO).text_size(u(11.5))
+                .child(div().id(SharedString::from(format!("ng-open-group-{i}")))
+                    .flex_1().min_w_0().flex().items_center().gap(u(5.)).cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.text_color(c(tok::PRIMARY)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.newgen_drill_down(&group, None, cx)))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(div().flex_none().text_color(c(tok::MUTED)).child(stats.heights.iter().sum::<usize>().to_string())))
+                .children(cells)
+                .child(div().w(u(68.)).flex_none().text_right().child(stats.weight.to_string()))
+                .child(div().w(u(57.)).flex_none().text_right()
+                    .text_color(c(if stats.changed > 0 { tok::BOOST_INK } else { tok::SUBTLE })).child(stats.changed.to_string()))
+        }).collect();
+        div().flex_1().min_h_0().flex().flex_col().gap(u(4.))
+            .child(div().flex_none().child(self.render_seg_control(
+                "ng-overview-by", &labels.map(SharedString::from), by as usize, 28.,
+                move |this, i, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.overview_by = modes[i];
+                    cx.notify();
+                }, cx,
+            )))
+            .child(header)
+            .child(div().id(SharedString::from(format!("ng-overview-{by:?}")))
+                .flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows))
             .into_any_element()
     }
 
@@ -795,8 +950,9 @@ impl TunerApp {
 
     fn render_role_mix_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let desk = &self.ws.newgen;
-        let cat = desk.cat_filter?;
-        let draw = role_draw(&desk.templates, SelectionQuery { categories: &[cat], region: desk.region_filter, size_class: desk.size_filter, group: None });
+        let f = &desk.filters;
+        let cat = f.category?;
+        let draw = role_draw(&desk.templates, SelectionQuery { categories: &[cat], region: f.region, size_class: f.size, group: f.group });
         let title = match self.lang {
             Lang::ZhTw => format!("{} 的角色分佈", category_name(cat, self.lang)),
             Lang::ZhCn => format!("{} 的角色分布", category_name(cat, self.lang)),
@@ -804,42 +960,92 @@ impl TunerApp {
             Lang::Ko => format!("역할 분포 – {}", category_name(cat, self.lang)),
             Lang::Ja => format!("役割の分布 – {}", category_name(cat, self.lang)),
         };
-        let mut scope = vec![desk.region_filter.map_or_else(|| self.t("所有地區", "所有地区", "all zones", "모든 지역", "全地域").to_owned(), |r| region_name(r, self.lang))];
+        let mut scope = vec![f.region.map_or_else(|| self.t("所有地區", "所有地区", "all zones", "모든 지역", "全地域").to_owned(), |r| region_name(r, self.lang))];
         let (short, medium) = self.height_bounds();
-        scope.push(desk.size_filter.map_or_else(|| self.t("所有身高", "所有身高", "all heights", "모든 키", "全身長").to_owned(), |s| size_class_name(s, short, medium, self.lang)));
+        scope.push(f.size.map_or_else(|| self.t("所有身高", "所有身高", "all heights", "모든 키", "全身長").to_owned(), |s| size_class_name(s, short, medium, self.lang)));
+        if let Some(group) = f.group {
+            scope.push(group_name(group, self.lang));
+        }
         let rows: Vec<AnyElement> = draw
             .roles
             .iter()
             .map(|r| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(8.))
-                    .text_size(u(11.5))
-                    .child(div().w(u(170.)).flex_none().overflow_hidden().whitespace_nowrap().child(role_name(&r.role, self.lang)))
-                    .child(div().flex_1().child(share_bar(r.share, tok::PRIMARY)))
-                    .child(div().w(u(56.)).flex_none().text_right().font_family(FONT_MONO).child(pct(r.share)))
+                let key = r.role.clone();
+                let active = f.role.as_ref() == Some(&key);
+                chip(format!("ng-mix-{key}"), format!("{} · {}", role_name(&key, self.lang), pct(r.share)), active)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.newgen_filter(|f| f.role = (!active).then(|| key.clone()), cx);
+                    }))
                     .into_any_element()
             })
             .collect();
-        let _ = cx;
         Some(
             card()
                 .child(card_title(title, Some(scope.join(" · "))))
-                .children(rows)
+                .child(div().id("ng-mix-roles").max_h(u(74.)).overflow_y_scroll().flex().flex_wrap().gap(u(4.)).children(rows))
                 .when(draw.roles.is_empty(), |d| d.child(note(self.t("沒有可抽選的模板：此組合不會產生角色。", "没有可抽选的模板：此组合不会产生角色。", "No template can be drawn: this combination gets no role.", "뽑을 템플릿이 없어 역할이 정해지지 않습니다.", "抽選できるテンプレートがなく、役割は付きません。").to_owned(), tok::WARN)))
                 .when(draw.zone_fallback, |d| d.child(note(self.t("此地區沒有模板，遊戲會改用所有地區的模板。", "此地区没有模板，游戏会改用所有地区的模板。", "No template for this zone: the game falls back to all zones.", "이 지역 템플릿이 없어 모든 지역 템플릿을 사용합니다.", "この地域のテンプレートがないため、全地域から選ばれます。").to_owned(), tok::MUTED)))
                 .into_any_element(),
         )
     }
 
-    fn render_newgen_templates(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let lang = self.lang;
-        let (short, medium) = self.height_bounds();
-        let visible = self.ws.newgen.visible();
+    fn render_newgen_templates(&self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
+        let visible = std::rc::Rc::new(results.rows.clone());
         let total = visible.len();
         let mix = self.render_role_mix_card(cx);
         let desk = &self.ws.newgen;
+        let sort = desk.sort;
+        let order = [
+            (TemplateSort::Table, self.t("原順序", "原顺序", "Table order", "기본 순서", "元の順序")),
+            (TemplateSort::Name, self.t("名稱 A–Z", "名称 A–Z", "Name A–Z", "이름순", "名前順")),
+            (TemplateSort::WeightDesc, self.t("權重 ↓", "权重 ↓", "Weight ↓", "가중치 ↓", "重み ↓")),
+            (TemplateSort::WeightAsc, self.t("權重 ↑", "权重 ↑", "Weight ↑", "가중치 ↑", "重み ↑")),
+        ];
+        let controls = div().flex_none().flex().flex_wrap().items_center().gap(u(4.))
+            .children(order.map(|(mode, label)| {
+                chip(format!("ng-sort-{mode:?}"), label, sort == mode)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_active_edit_buffer();
+                        this.ws.newgen.sort = mode;
+                        this.ws.newgen.list_scroll.scroll_to_item(0, ScrollStrategy::Center);
+                        cx.notify();
+                    }))
+            }))
+            .child(div().flex_1())
+            .when(total > 0, |d| d.child(chip("ng-bulk", format!("{} · {total}", self.t(
+                "批次權重", "批量权重", "Edit weights", "가중치 일괄 편집", "重みの一括編集",
+            )), desk.bulk_open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.bulk_open = !this.ws.newgen.bulk_open;
+                    cx.notify();
+                }))));
+        let batch = (desk.bulk_open && total > 0).then(|| {
+            let actions = [
+                (WeightEdit::Decrease, "−10 %"),
+                (WeightEdit::Increase, "+10 %"),
+                (WeightEdit::Restore, self.t("還原原版權重", "还原原版权重", "Restore vanilla weights", "기본 가중치 복원", "標準の重みに戻す")),
+            ];
+            div().flex_none().flex().flex_wrap().items_center().gap(u(6.)).p(u(6.)).rounded(u(7.)).bg(c(tok::PRIMARY_SOFT))
+                .child(div().text_size(u(11.5)).font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{}: {total}", self.t("所有篩選結果", "所有筛选结果", "All matches", "모든 검색 결과", "該当する全件"))))
+                .children(actions.into_iter().enumerate().map(|(i, (action, label))| {
+                    let rows = visible.clone();
+                    chip(format!("ng-bulk-{i}"), label, false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.commit_active_edit_buffer();
+                            let changed = this.ws.newgen.edit_weights(&rows, action);
+                            this.ws.newgen.bulk_open = false;
+                            let msg = if changed {
+                                this.t("權重已更新（Ctrl+Z 可復原）", "权重已更新（Ctrl+Z 可撤销）", "Weights updated · Ctrl+Z to undo", "가중치 변경됨 · Ctrl+Z로 취소", "重みを変更しました · Ctrl+Z で元に戻す")
+                            } else {
+                                this.t("沒有權重變更", "没有权重变化", "No weights changed", "변경된 가중치 없음", "重みに変更はありません")
+                            };
+                            this.set_toast(if changed { ToastKind::Success } else { ToastKind::Warning }, msg, None, cx);
+                            cx.notify();
+                        }))
+                }))
+        });
         let head = |label: &str, w: Option<f32>| {
             let d = div().text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::SUBTLE)).whitespace_nowrap().child(label.to_owned());
             match w {
@@ -857,127 +1063,60 @@ impl TunerApp {
             .border_b_1()
             .border_color(c(tok::LINE))
             .child(head(self.t("名稱", "名称", "Name", "이름", "名前"), None))
-            .child(head(self.t("地區", "地区", "Zone", "지역", "地域"), Some(110.)))
-            .child(head(self.t("身高", "身高", "Height", "키", "身長"), Some(80.)))
+            .child(head(self.t("地區", "地区", "Zone", "지역", "地域"), Some(85.)))
+            .child(head(self.t("身高", "身高", "Height", "키", "身長"), Some(72.)))
             .child(head(self.t("權重", "权重", "Weight", "가중치", "重み"), Some(112.)))
             .child(head(self.t("機率", "概率", "Chance", "확률", "確率"), Some(56.)));
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for &idx in visible.iter().take(MAX_VISIBLE_ROWS) {
-            let t = &desk.templates[idx];
-            let id = t.id;
-            let state = desk.template_state(t);
-            let selected = desk.selected == Some(id);
-            let marker = match state {
-                TemplateState::Added => Some(("+", tok::ROLL_INK)),
-                TemplateState::Modified => Some(("●", tok::BOOST_INK)),
-                TemplateState::Renamed => Some(("✎", tok::MUTED)),
-                TemplateState::Vanilla => None,
-            };
-            let share = template_share(&desk.templates, t);
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("ng-row-{id}")))
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(u(8.))
-                    .px(u(8.))
-                    .py(u(3.))
-                    .border_b_1()
-                    .border_color(c(tok::GRID))
-                    .cursor(CursorStyle::PointingHand)
-                    .when(selected, |d| d.bg(c(tok::PRIMARY_SOFT)).child(div().absolute().left_0().top_0().bottom_0().w(u(3.)).bg(c(tok::PRIMARY))))
-                    .when(!selected, |d| d.hover(|s| s.bg(c(tok::SURFACE_SUBTLE))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.newgen_select(id, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(4.))
-                                    .text_size(u(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .children(marker.map(|(m, ink)| div().flex_none().text_size(u(10.)).text_color(c(ink)).child(m)))
-                                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(desk.display_name(idx))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(u(10.5))
-                                    .text_color(c(tok::MUTED))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(format!("#{id} · {} · {} · {}", t.category.code(), role_name(&t.role, lang), group_name(t.dominant_group, lang))),
-                            ),
-                    )
-                    .child(div().w(u(110.)).flex_none().text_size(u(11.5)).overflow_hidden().whitespace_nowrap().child(region_name(t.region, lang)))
-                    .child(div().w(u(80.)).flex_none().text_size(u(11.5)).whitespace_nowrap().child(size_class_name(t.size_class, short, medium, lang)))
-                    .child(self.render_ng_stepper(NewgenField::Weight(id), desk.vanilla_of(id).is_none_or(|v| v.weight != t.weight), cx))
-                    .child(div().w(u(56.)).flex_none().text_right().font_family(FONT_MONO).text_size(u(11.)).child(pct(share)))
-                    .into_any_element(),
-            );
-        }
-        let overflow = (total > MAX_VISIBLE_ROWS).then(|| match lang {
-            Lang::ZhTw => format!("只顯示前 {MAX_VISIBLE_ROWS} / {total} 個模板，請用左側篩選縮小範圍。"),
-            Lang::ZhCn => format!("只显示前 {MAX_VISIBLE_ROWS} / {total} 个模板，请用左侧筛选缩小范围。"),
-            Lang::En => format!("Showing {MAX_VISIBLE_ROWS} of {total} templates – narrow the filters on the left."),
-            Lang::Ko => format!("{total}개 중 {MAX_VISIBLE_ROWS}개만 표시합니다. 왼쪽 필터로 좁혀 주세요."),
-            Lang::Ja => format!("{total} 件中 {MAX_VISIBLE_ROWS} 件を表示中。左のフィルターで絞り込んでください。"),
-        });
-        let count_line = match lang {
-            Lang::ZhTw => format!("{total} 個模板"),
-            Lang::ZhCn => format!("{total} 个模板"),
-            Lang::En => format!("{total} templates"),
-            Lang::Ko => format!("템플릿 {total}개"),
-            Lang::Ja => format!("{total} 件のテンプレート"),
+        let list = uniform_list("ng-templates", total, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            range.map(|i| this.render_ng_template_row(visible[i], cx)).collect()
+        }))
+        .track_scroll(desk.list_scroll.clone())
+        .flex_1().w_full();
+        div().flex_1().min_h_0().flex().flex_col().gap(u(6.))
+            .child(div().id(SharedString::from(format!("ng-rules-{:?}", desk.filters.category)))
+                .max_h(relative(0.45)).min_h_0().overflow_y_scroll().flex().flex_col().gap(u(6.))
+                .children(desk.filters.category.map(|cat| self.render_preferred_feet(Some(cat), cx)))
+                .child(self.render_atypical_profiles(cx))
+                .children(mix))
+            .child(controls)
+            .children(batch)
+            .child(div().flex_1().min_h_0().overflow_hidden().rounded(u(8.))
+                .border_1().border_color(c(tok::LINE)).flex().flex_col().child(header).child(list))
+            .into_any_element()
+    }
+
+    fn render_ng_template_row(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let desk = &self.ws.newgen;
+        let lang = self.lang;
+        let (short, medium) = self.height_bounds();
+        let t = &desk.templates[idx];
+        let id = t.id;
+        let selected = desk.selected == Some(id);
+        let marker = match desk.template_state(t) {
+            TemplateState::Added => Some(("+", tok::ROLL_INK)),
+            TemplateState::Modified => Some(("●", tok::BOOST_INK)),
+            TemplateState::Renamed => Some(("✎", tok::MUTED)),
+            TemplateState::Vanilla => None,
         };
-        div()
-            .id(SharedString::from(format!("ng-templates-scroll-{:?}", desk.cat_filter)))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(u(8.))
-            .children(desk.cat_filter.map(|cat| self.render_preferred_feet(Some(cat), cx)))
-            .child(self.render_atypical_profiles(cx))
-            .children(mix)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(u(12.)).font_weight(FontWeight::SEMIBOLD).child(count_line))
-                    .child(
-                        topbar_pill("ng-add", false, false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_active_edit_buffer();
-                                this.ws.newgen.add_template(None);
-                                cx.notify();
-                            }))
-                            .child("+")
-                            .child(self.t("新增模板", "新增模板", "New template", "새 템플릿", "テンプレート追加")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .rounded(u(8.))
-                    .border_1()
-                    .border_color(c(tok::LINE))
-                    .bg(c(tok::SURFACE))
-                    .flex()
-                    .flex_col()
-                    .child(header)
-                    .children(rows),
-            )
-            .children(overflow.map(|m| note(m, tok::MUTED)))
+        let share = template_share(&desk.templates, t);
+        div().id(SharedString::from(format!("ng-row-{id}")))
+            .relative().w_full().h(u(44.)).flex_none().flex().items_center()
+            .gap(u(8.)).px(u(8.)).py(u(3.)).border_b_1().border_color(c(tok::GRID))
+            .cursor(CursorStyle::PointingHand)
+            .when(selected, |d| d.bg(c(tok::PRIMARY_SOFT))
+                .child(div().absolute().left_0().top_0().bottom_0().w(u(3.)).bg(c(tok::PRIMARY))))
+            .when(!selected, |d| d.hover(|s| s.bg(c(tok::SURFACE_SUBTLE))))
+            .on_click(cx.listener(move |this, _, _, cx| this.newgen_select(id, cx)))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().flex().items_center().gap(u(4.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM)
+                    .children(marker.map(|(m, ink)| div().flex_none().text_size(u(10.)).text_color(c(ink)).child(m)))
+                    .child(div().min_w_0().truncate().child(desk.display_name(idx))))
+                .child(div().text_size(u(10.5)).text_color(c(tok::MUTED)).truncate()
+                    .child(format!("#{id} · {} · {} · {}", t.category.code(), role_name(&t.role, lang), group_name(t.dominant_group, lang)))))
+            .child(div().w(u(85.)).flex_none().text_size(u(11.5)).truncate().child(region_name(t.region, lang)))
+            .child(div().w(u(72.)).flex_none().text_size(u(11.5)).whitespace_nowrap().child(size_class_name(t.size_class, short, medium, lang)))
+            .child(self.render_ng_stepper(NewgenField::Weight(id), desk.vanilla_of(id).is_none_or(|v| v.weight != t.weight), cx))
+            .child(div().w(u(56.)).flex_none().text_right().font_family(FONT_MONO).text_size(u(11.)).child(pct(share)))
             .into_any_element()
     }
 
@@ -1094,7 +1233,7 @@ impl TunerApp {
         );
 
         // Role mix of an AMR with the cascade (uses rail zone/height filters).
-        let mix = amr_role_draw(&desk.templates, p, desk.region_filter, desk.size_filter);
+        let mix = amr_role_draw(&desk.templates, p, desk.filters.region, desk.filters.size);
         let mix_rows: Vec<AnyElement> = mix
             .roles
             .iter()
@@ -1113,8 +1252,8 @@ impl TunerApp {
             .collect();
         let scope = format!(
             "{} · {}",
-            desk.region_filter.map_or_else(|| self.t("所有地區", "所有地区", "all zones", "모든 지역", "全地域").to_owned(), |r| region_name(r, lang)),
-            desk.size_filter.map_or_else(|| self.t("所有身高", "所有身高", "all heights", "모든 키", "全身長").to_owned(), |s| size_class_name(s, short, medium, lang)),
+            desk.filters.region.map_or_else(|| self.t("所有地區", "所有地区", "all zones", "모든 지역", "全地域").to_owned(), |r| region_name(r, lang)),
+            desk.filters.size.map_or_else(|| self.t("所有身高", "所有身高", "all heights", "모든 키", "全身長").to_owned(), |s| size_class_name(s, short, medium, lang)),
         );
         let amr_mix = card()
             .child(card_title(self.t("主位置 AMR 的角色分佈（含次要位置）", "主位置 AMR 的角色分布（含次要位置）", "Role mix of a primary AMR (with secondary positions)", "주 포지션 AMR의 역할 분포 (보조 포지션 포함)", "メイン AMR の役割分布（サブポジション込み）").to_owned(), Some(scope)))
@@ -1243,33 +1382,63 @@ impl TunerApp {
     // Dossier
     // -----------------------------------------------------------------------------------------
 
-    pub(crate) fn render_newgen_dossier(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let lang = self.lang;
-        self.ws.newgen.names(lang);
+    fn render_ng_summary(&self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
         let desk = &self.ws.newgen;
-        let Some(idx) = desk.selected.and_then(|id| desk.templates.iter().position(|t| t.id == id)) else {
-            return dossier_frame()
-                .child(
-                    div().p(u(16.)).flex().flex_col().gap(u(8.))
-                        .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(self.t("選擇一個模板", "选择一个模板", "Select a template", "템플릿을 선택하세요", "テンプレートを選択")))
-                        .child(note(self.t(
-                            "在中間的列表點選模板，即可修改名稱、角色、地區、身高、權重與 54 項屬性倍率。修改會儲存在本機（AppData），並可匯出成 CSV。",
-                            "在中间的列表点选模板，即可修改名称、角色、地区、身高、权重与 54 项属性倍率。修改会保存在本机（AppData），并可导出成 CSV。",
-                            "Click a template in the list to edit its name, role, zone, height, weight and its 54 attribute multipliers. Edits are saved locally (AppData) and can be exported as CSV.",
-                            "목록에서 템플릿을 클릭하면 이름, 역할, 지역, 키, 가중치와 54개 능력치 배율을 수정할 수 있습니다. 변경은 로컬(AppData)에 저장되며 CSV로 내보낼 수 있습니다.",
-                            "一覧のテンプレートをクリックすると、名前・役割・地域・身長・重み・54 項目の能力倍率を編集できます。変更はローカル（AppData）に保存され、CSV に出力できます。",
-                        ).to_owned(), tok::MUTED)),
-                )
-                .into_any_element();
+        let stats = &results.totals;
+        let (modified, added, removed, params) = desk.vanilla_diff();
+        let metric = |label: &'static str, value: String| {
+            div().flex().items_center().justify_between().text_size(u(12.))
+                .child(div().text_color(c(tok::MUTED)).child(label))
+                .child(div().font_family(FONT_MONO).font_weight(FontWeight::SEMIBOLD).child(value))
         };
-        let t = desk.templates[idx].clone();
+        let changes = card()
+            .child(card_title(self.t("全表與原版比較", "全表与原版比较", "All changes vs. vanilla", "전체 기본값 대비 변경", "全体の標準との差分").to_owned(), None))
+            .child(metric(self.t("修改或改名", "修改或改名", "Modified or renamed", "수정 또는 이름 변경", "変更・名前変更"), modified.to_string()))
+            .child(metric(self.t("新增", "新增", "Added", "추가", "追加"), added.to_string()))
+            .child(metric(self.t("刪除", "删除", "Removed", "삭제", "削除"), removed.to_string()))
+            .child(metric(self.t("生成常數", "生成常数", "Generator constants", "생성 상수", "生成定数"), params.to_string()));
+        let mut summary = div().id("ng-summary").flex_1().min_h_0().overflow_y_scroll()
+            .p(u(12.)).flex().flex_col().gap(u(8.));
+        if desk.view == NewgenView::Distributions {
+            return dossier_frame().child(summary.child(changes)).into_any_element();
+        }
+        summary = summary.child(card()
+            .child(card_title(self.t("篩選結果", "筛选结果", "Matching templates", "검색 결과", "絞り込み結果").to_owned(), Some(format!("{} / {}", results.rows.len(), desk.templates.len()))))
+            .child(metric(self.t("可抽選", "可抽选", "Active", "활성", "抽選対象"), (results.rows.len() - stats.disabled).to_string()))
+            .child(metric(self.t("權重 0", "权重 0", "Weight 0", "가중치 0", "重み 0"), stats.disabled.to_string()))
+            .child(metric(self.t("總權重", "总权重", "Total weight", "총 가중치", "重みの合計"), stats.weight.to_string()))
+            .child(metric(self.t("有變更", "有变更", "Changed", "변경됨", "変更あり"), stats.changed.to_string())))
+            .child(changes);
+        if !results.rows.is_empty() {
+            let mut roles: Vec<_> = desk.overview(&results.rows, OverviewBy::Role).into_iter().collect();
+            roles.sort_by_key(|(_, s)| std::cmp::Reverse(s.weight));
+            let rows = roles.into_iter().map(|(key, s)| {
+                let OverviewKey::Role(role) = &key else { unreachable!() };
+                let fraction = s.weight as f64 / stats.weight.max(1) as f64;
+                div().id(SharedString::from(format!("ng-summary-{role}"))).flex_none()
+                    .flex().items_center().gap(u(8.)).py(u(3.)).text_size(u(11.5))
+                    .cursor(CursorStyle::PointingHand).hover(|style| style.bg(c(tok::PRIMARY_SOFT)))
+                    .child(div().w(u(165.)).flex_none().truncate().child(role_name(role, self.lang)))
+                    .child(div().flex_1().child(share_bar(fraction, tok::PRIMARY)))
+                    .child(div().w(u(62.)).flex_none().text_right().font_family(FONT_MONO).child(s.weight.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.newgen_drill_down(&key, None, cx)))
+            });
+            summary = summary.child(card()
+                .child(card_title(self.t("各角色權重", "各角色权重", "Weight by role", "역할별 가중치", "役割別の重み").to_owned(),
+                    Some(self.t("點選角色以篩選", "点击角色筛选", "Select a role to filter", "역할을 눌러 필터링", "役割を選択して絞り込み").to_owned())))
+                .children(rows));
+        }
+        dossier_frame().child(summary).into_any_element()
+    }
+
+    fn render_ng_details(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        let desk = &self.ws.newgen;
+        let t = &desk.templates[idx];
         let id = t.id;
         let auto = desk.cached_name(idx).to_owned();
-        let vanilla = desk.vanilla_of(id).cloned();
-        let state = desk.template_state(&t);
         let (short, medium) = self.height_bounds();
-        let share = template_share(&desk.templates, &t);
-        let subtitle = format!("#{id} · {} · {} · {}", role_name(&t.role, lang), region_name(t.region, lang), size_class_name(t.size_class, short, medium, lang));
+        let share = template_share(&desk.templates, t);
 
         // Role chips: roles seen in this category, plus the current role.
         let mut roles = roles_in_category(&desk.vanilla, t.category);
@@ -1315,38 +1484,14 @@ impl TunerApp {
                     .into_any_element()
             })
             .collect();
-        let regions = desk.regions();
-        let pos = regions.iter().position(|r| *r == t.region).unwrap_or(0);
-        let prev_r = regions[(pos + regions.len() - 1) % regions.len()];
-        let next_r = regions[(pos + 1) % regions.len()];
-        let arrow = |sid: &'static str, glyph: &'static str, target: i32| {
-            div()
-                .id(sid)
-                .flex_none()
-                .w(u(26.))
-                .h(u(26.))
-                .rounded(u(6.))
-                .border_1()
-                .border_color(c(tok::LINE_STRONG))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.border_color(c(tok::PRIMARY)))
+        let region_picker = div().flex().flex_wrap().gap(u(4.)).children(desk.regions().into_iter().map(|target| {
+            chip(format!("ng-pick-region-{target}"), region_name(target, lang), t.region == target)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.commit_active_edit_buffer();
                     this.ws.newgen.update_template(id, |t| t.region = target);
                     cx.notify();
                 }))
-                .child(glyph)
-        };
-        let region_picker = div()
-            .flex()
-            .items_center()
-            .gap(u(6.))
-            .child(arrow("ng-region-prev", "◀", prev_r))
-            .child(div().flex_1().text_center().text_size(u(12.)).font_weight(FontWeight::MEDIUM).child(format!("{} ({})", region_name(t.region, lang), t.region)))
-            .child(arrow("ng-region-next", "▶", next_r));
+        }));
         let size_labels: Vec<SharedString> = SIZE_CLASSES.iter().map(|s| SharedString::from(size_class_name(*s, short, medium, lang))).collect();
         let size_ctl = self.render_seg_control(
             "ng-tsize",
@@ -1368,7 +1513,43 @@ impl TunerApp {
             Lang::Ja => format!("同じポジション・地域・身長のテンプレート内で選ばれる確率：{}", pct(share)),
         };
 
-        // Multipliers grouped by attribute category.
+        let name_hint = self.t(
+            "留空即使用自動產生的名稱（類型＋角色＋特色）。",
+            "留空即使用自动生成的名称（类型＋角色＋特色）。",
+            "Leave empty to use the generated name (style + role + signature).",
+            "비워 두면 자동 이름(유형 + 역할 + 특징)을 사용합니다.",
+            "空欄なら自動名（タイプ＋役割＋特徴）を使います。",
+        );
+        let label = |s: &str| div().pt(u(6.)).text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::SUBTLE)).child(s.to_uppercase());
+        let weight_changed = desk.vanilla_of(id).is_none_or(|v| v.weight != t.weight);
+        div().id("ng-dossier-scroll").flex_1().min_h_0().overflow_y_scroll().p(u(12.))
+            .child(div().w_full().flex().flex_col().gap(u(6.))
+                .child(label(self.t("名稱", "名称", "Name", "이름", "名前")))
+                .child(self.render_ng_name_field(id, auto, cx))
+                .child(note(name_hint.to_owned(), tok::MUTED))
+                .child(label(self.t("權重", "权重", "Weight", "가중치", "重み")))
+                .child(div().flex().items_center().gap(u(8.))
+                    .child(self.render_ng_stepper(NewgenField::Weight(id), weight_changed, cx))
+                    .child(div().flex_1().min_w_0().text_size(u(11.)).line_height(u(15.)).text_color(c(tok::MUTED)).child(share_txt)))
+                .child(label(self.t("位置類別", "位置类别", "Position category", "포지션 분류", "ポジション区分")))
+                .child(div().flex().flex_wrap().gap(u(4.)).children(cat_chips))
+                .child(label(self.t("角色", "角色", "Role", "역할", "役割")))
+                .child(div().flex().flex_wrap().gap(u(4.)).children(role_chips))
+                .child(label(&format!("{} · {}", self.t("地區", "地区", "Zone", "지역", "地域"), t.region)))
+                .child(region_picker)
+                .child(label(self.t("身高", "身高", "Height", "키", "身長")))
+                .child(size_ctl)
+                .child(label(self.t("主導屬性組（青訓負責人篩選）", "主导属性组（青训负责人筛选）", "Dominant group (youth recruitment filter)", "주요 능력치 그룹 (유스 담당 필터)", "主要能力グループ（ユース担当フィルター）")))
+                .child(div().flex().flex_wrap().gap(u(4.)).children(group_chips)))
+            .into_any_element()
+    }
+
+    fn render_ng_multipliers(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        let desk = &self.ws.newgen;
+        let t = &desk.templates[idx];
+        let id = t.id;
+        let vanilla = desk.vanilla_of(id);
         let groups: [(AttrCategory, &str); 5] = [
             (AttrCategory::Technical, self.t("技術", "技术", "Technical", "기술", "テクニカル")),
             (AttrCategory::Mental, self.t("精神", "精神", "Mental", "정신", "メンタル")),
@@ -1377,22 +1558,27 @@ impl TunerApp {
             (AttrCategory::HiddenFoot, self.t("隱藏與雙腳", "隐藏与双脚", "Hidden & feet", "숨김 및 발", "隠し・足")),
         ];
         let not_used = self.t("生成時不使用", "生成时不使用", "not used by the generator", "생성 시 사용 안 함", "生成では未使用");
+        let query = desk.attr_query.trim().to_lowercase();
         let mut mult_blocks: Vec<AnyElement> = Vec::new();
         for (cat, label) in groups {
             let mut rows: Vec<AnyElement> = Vec::new();
             for meta in KNOWN_ATTRS.iter().filter(|m| m.category == cat) {
                 let slot = (meta.id - NEWGEN_ATTR_FIRST) as u8;
                 let cur = t.mults[slot as usize];
-                let van = vanilla.as_ref().map(|v| v.mults[slot as usize]);
-                let changed = van.is_none_or(|v| (v - cur).abs() > 5e-4);
+                let van = vanilla.map(|v| v.mults[slot as usize]);
+                let changed = van.is_none_or(|v| (v - cur).abs() >= 5e-4);
+                let name = format!("{} · #{}", attr_name(meta.id, lang), meta.id);
+                if (desk.changed_attrs_only && !changed) || !name.to_lowercase().contains(&query) {
+                    continue;
+                }
                 let sub = if FEET_SLOTS.contains(&meta.id) {
                     Some(not_used.to_owned())
                 } else {
                     van.filter(|_| changed).map(|v| match lang {
-                        Lang::ZhTw | Lang::ZhCn => format!("原版 {v:.2}"),
-                        Lang::En => format!("vanilla {v:.2}"),
-                        Lang::Ko => format!("기본값 {v:.2}"),
-                        Lang::Ja => format!("標準 {v:.2}"),
+                        Lang::ZhTw | Lang::ZhCn => format!("原版 {v:.3}"),
+                        Lang::En => format!("vanilla {v:.3}"),
+                        Lang::Ko => format!("기본값 {v:.3}"),
+                        Lang::Ja => format!("標準 {v:.3}"),
                     })
                 };
                 rows.push(
@@ -1402,15 +1588,45 @@ impl TunerApp {
                         .gap(u(8.))
                         .py(u(1.))
                         .when(FEET_SLOTS.contains(&meta.id), |d| d.opacity(0.55))
-                        .child(field_label(format!("{} · #{}", attr_name(meta.id, lang), meta.id), sub))
-                        .child(div().w(u(60.)).flex_none().child(share_bar(f64::from(cur) / 2.0, if cur >= 1.0 { tok::PRIMARY } else { tok::GHOST })))
+                        .child(field_label(name, sub))
+                        .when_some(van.filter(|_| changed), |d, original| d.child(
+                            chip(format!("ng-restore-{slot}"), "↺", false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.commit_active_edit_buffer();
+                                    this.ws.newgen.update_template(id, |t| t.mults[slot as usize] = original);
+                                    cx.notify();
+                                })),
+                        ))
+                        .child(div().w(u(50.)).flex_none().child(share_bar(f64::from(cur) / 2.0, if cur >= 1.0 { tok::PRIMARY } else { tok::GHOST })))
                         .child(self.render_ng_stepper(NewgenField::Mult(id, slot), changed, cx))
                         .into_any_element(),
                 );
             }
-            mult_blocks.push(card().child(card_title(label.to_owned(), None)).children(rows).into_any_element());
+            if !rows.is_empty() {
+                mult_blocks.push(card().child(card_title(label.to_owned(), None)).children(rows).into_any_element());
+            }
         }
+        if mult_blocks.is_empty() {
+            mult_blocks.push(note(self.t("沒有符合的屬性", "没有符合的属性", "No matching attributes", "일치하는 능력치 없음", "該当する能力がありません").to_owned(), tok::MUTED).into_any_element());
+        }
+        div().id("ng-attrs-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(12.)).pb(u(12.))
+            .flex().flex_col().gap(u(6.)).children(mult_blocks).into_any_element()
+    }
 
+    pub(crate) fn render_newgen_dossier(&self, results: &TemplateResults, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        let desk = &self.ws.newgen;
+        if desk.view == NewgenView::Overview {
+            return self.render_ng_summary(results, cx);
+        }
+        let Some(idx) = desk.selected.and_then(|id| desk.templates.iter().position(|t| t.id == id)) else {
+            return self.render_ng_summary(results, cx);
+        };
+        let t = &desk.templates[idx];
+        let id = t.id;
+        let state = desk.template_state(t);
+        let (short, medium) = self.height_bounds();
+        let subtitle = format!("#{id} · {} · {} · {}", role_name(&t.role, lang), region_name(t.region, lang), size_class_name(t.size_class, short, medium, lang));
         let armed = desk.armed_delete == Some(id);
         let action = |sid: &'static str, label: &str, danger: bool| {
             div()
@@ -1437,89 +1653,86 @@ impl TunerApp {
             TemplateState::Renamed => Some(self.t("已改名", "已改名", "Renamed", "이름 변경", "名前変更")),
             TemplateState::Vanilla => None,
         };
-        let name_hint = self.t(
-            "留空即使用自動產生的名稱（類型＋角色＋特色）。",
-            "留空即使用自动生成的名称（类型＋角色＋特色）。",
-            "Leave empty to use the generated name (style + role + signature).",
-            "비워 두면 자동 이름(유형 + 역할 + 특징)을 사용합니다.",
-            "空欄なら自動名（タイプ＋役割＋特徴）を使います。",
-        );
-        let label = |s: &str| div().pt(u(6.)).text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::SUBTLE)).child(s.to_uppercase());
-        let weight_changed = vanilla.as_ref().is_none_or(|v| v.weight != t.weight);
-        dossier_frame()
-            .child(
-                div()
-                    .id("ng-dossier-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(u(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(u(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(u(6.))
-                            .child(div().flex_1().min_w_0().text_size(u(15.)).line_height(u(20.)).font_weight(FontWeight::BOLD).child(desk.display_name(idx)))
-                            .children(state_chip.map(|s| div().flex_none().px(u(7.)).py(u(1.)).rounded(u(999.)).bg(c(tok::BOOST_SOFT)).text_color(c(tok::BOOST_INK)).text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD).child(s))),
-                    )
-                    .child(div().text_size(u(11.)).text_color(c(tok::MUTED)).child(subtitle))
-                    .child(label(self.t("名稱", "名称", "Name", "이름", "名前")))
-                    .child(self.render_ng_name_field(id, auto, cx))
-                    .child(note(name_hint.to_owned(), tok::MUTED))
-                    .child(label(self.t("位置類別", "位置类别", "Position category", "포지션 분류", "ポジション区分")))
-                    .child(div().flex().flex_wrap().gap(u(4.)).children(cat_chips))
-                    .child(label(self.t("角色", "角色", "Role", "역할", "役割")))
-                    .child(div().flex().flex_wrap().gap(u(4.)).children(role_chips))
-                    .child(label(self.t("地區", "地区", "Zone", "지역", "地域")))
-                    .child(region_picker)
-                    .child(label(self.t("身高", "身高", "Height", "키", "身長")))
-                    .child(size_ctl)
-                    .child(label(self.t("主導屬性組（青訓負責人篩選）", "主导属性组（青训负责人筛选）", "Dominant group (youth recruitment filter)", "주요 능력치 그룹 (유스 담당 필터)", "主要能力グループ（ユース担当フィルター）")))
-                    .child(div().flex().flex_wrap().gap(u(4.)).children(group_chips))
-                    .child(label(self.t("權重", "权重", "Weight", "가중치", "重み")))
-                    .child(div().flex().items_center().gap(u(8.)).child(self.render_ng_stepper(NewgenField::Weight(id), weight_changed, cx)).child(div().flex_1().min_w_0().text_size(u(11.)).line_height(u(15.)).text_color(c(tok::MUTED)).child(share_txt)))
-                    .child(label(self.t("屬性倍率", "属性倍率", "Attribute multipliers", "능력치 배율", "能力倍率")))
-                    .child(note(self.t("1.00 為平均；大於 1 偏強，小於 1 偏弱。", "1.00 为平均；大于 1 偏强，小于 1 偏弱。", "1.00 is average; above 1 favours the attribute, below 1 weakens it.", "1.00이 평균이며, 1보다 크면 강화, 작으면 약화됩니다.", "1.00 が平均。1 より大きいと強く、小さいと弱くなります。").to_owned(), tok::MUTED))
-                    .children(mult_blocks)
-                    .child(
-                        div()
-                            .pt(u(6.))
-                            .flex()
-                            .flex_wrap()
-                            .gap(u(6.))
-                            .child(action("ng-dup", self.t("複製", "复制", "Duplicate", "복제", "複製"), false).on_click(cx.listener(move |this, _, _, cx| {
+        let delete_label = if armed {
+            self.t("再按一次刪除", "再按一次删除", "Click again to delete", "한 번 더 누르면 삭제", "もう一度押すと削除")
+        } else {
+            self.t("刪除", "删除", "Delete", "삭제", "削除")
+        };
+        let actions = div().flex().flex_wrap().gap(u(6.))
+            .child(action("ng-dup", self.t("複製", "复制", "Duplicate", "복제", "複製"), false)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.add_template(Some(id), this.lang);
+                    cx.notify();
+                })))
+            .when(matches!(state, TemplateState::Modified | TemplateState::Renamed), |d| {
+                d.child(action("ng-revert", self.t("還原此模板", "还原此模板", "Revert template", "템플릿 되돌리기", "テンプレートを戻す"), false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_active_edit_buffer();
+                        this.ws.newgen.revert_template(id);
+                        cx.notify();
+                    })))
+            })
+            .child(action("ng-delete", delete_label, true).on_click(cx.listener(move |this, _, _, cx| {
+                this.commit_active_edit_buffer();
+                if this.ws.newgen.armed_delete == Some(id) {
+                    this.ws.newgen.delete_template(id);
+                } else {
+                    this.ws.newgen.armed_delete = Some(id);
+                }
+                cx.notify();
+            })));
+        let tabs = [
+            self.t("模板", "模板", "Template", "템플릿", "テンプレート").into(),
+            self.t("屬性倍率", "属性倍率", "Attribute multipliers", "능력치 배율", "能力倍率").into(),
+        ];
+        let header = div().flex_none().flex().flex_col().p(u(12.)).gap(u(6.)).border_b_1().border_color(c(tok::LINE))
+            .child(div().flex().items_center().gap(u(6.))
+                .child(div().flex_1().min_w_0().truncate().text_size(u(15.)).font_weight(FontWeight::BOLD).child(desk.display_name(idx)))
+                .children(state_chip.map(|s| div().flex_none().px(u(7.)).py(u(1.)).rounded(u(999.)).bg(c(tok::BOOST_SOFT)).text_color(c(tok::BOOST_INK)).text_size(u(10.5)).font_weight(FontWeight::SEMIBOLD).child(s)))
+                .child(chip("ng-close", "×", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.commit_active_edit_buffer();
+                    this.ws.newgen.selected = None;
+                    this.ws.newgen.armed_delete = None;
+                    cx.notify();
+                }))))
+            .child(div().text_size(u(11.)).text_color(c(tok::MUTED)).child(subtitle))
+            .when(desk.view == NewgenView::Templates && !results.rows.contains(&idx), |d| d.child(
+                chip("ng-reveal", self.t("不在結果中 · 清除篩選並顯示", "不在结果中 · 清除筛选并显示", "Outside results · Clear filters and show", "결과에 없음 · 필터 지우고 표시", "対象外 · 絞り込みを解除して表示"), true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.commit_active_edit_buffer();
+                        this.ws.newgen.reveal_selected(this.lang);
+                        cx.notify();
+                    })),
+            ))
+            .child(actions)
+            .child(self.render_seg_control("ng-detail-tab", &tabs, usize::from(desk.show_attrs), 28., |this, i, _, cx| {
+                this.commit_active_edit_buffer();
+                this.ws.newgen.show_attrs = i == 1;
+                this.ws.newgen.armed_delete = None;
+                cx.notify();
+            }, cx));
+        dossier_frame().child(header)
+            .when(!desk.show_attrs, |d| d.child(self.render_ng_details(idx, cx)))
+            .when(desk.show_attrs, |d| d
+                .child(div().flex_none().p(u(12.)).flex().flex_col().gap(u(6.))
+                    .child(div().flex().items_center().gap(u(5.))
+                        .child(self.render_text_field("ng-attr-search", EditTarget::NewgenAttrSearch, &desk.attr_query,
+                            self.t("屬性或編號…", "属性或编号…", "Attribute or #ID…", "능력치 또는 #ID…", "能力名・#ID…"), 28., cx))
+                        .when(!desk.attr_query.is_empty(), |d| d.child(chip("ng-clear-attrs", "×", false)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.commit_active_edit_buffer();
-                                this.ws.newgen.add_template(Some(id));
+                                this.ws.newgen.attr_query.clear();
                                 cx.notify();
-                            })))
-                            .when(vanilla.is_some() && state != TemplateState::Vanilla, |d| {
-                                d.child(action("ng-revert", self.t("還原此模板", "还原此模板", "Revert template", "템플릿 되돌리기", "テンプレートを戻す"), false).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.commit_active_edit_buffer();
-                                    this.ws.newgen.revert_template(id);
-                                    cx.notify();
-                                })))
-                            })
-                            .child(
-                                action(
-                                    "ng-delete",
-                                    if armed { self.t("再按一次刪除", "再按一次删除", "Click again to delete", "한 번 더 누르면 삭제", "もう一度押すと削除") } else { self.t("刪除", "删除", "Delete", "삭제", "削除") },
-                                    true,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.commit_active_edit_buffer();
-                                    if this.ws.newgen.armed_delete == Some(id) {
-                                        this.ws.newgen.delete_template(id);
-                                    } else {
-                                        this.ws.newgen.armed_delete = Some(id);
-                                    }
-                                    cx.notify();
-                                })),
-                            ),
-                    ),
-            )
+                            }))))
+                        .child(chip("ng-attrs-changed", self.t("僅變更", "仅变更", "Changed only", "변경만", "変更のみ"), desk.changed_attrs_only)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.commit_active_edit_buffer();
+                                this.ws.newgen.changed_attrs_only = !this.ws.newgen.changed_attrs_only;
+                                cx.notify();
+                            }))))
+                    .child(note(self.t("1.00 為平均；大於 1 偏強，小於 1 偏弱。", "1.00 为平均；大于 1 偏强，小于 1 偏弱。", "1.00 is average; above 1 favours the attribute, below 1 weakens it.", "1.00이 평균이며, 1보다 크면 강화, 작으면 약화됩니다.", "1.00 が平均。1 より大きいと強く、小さいと弱くなります。").to_owned(), tok::MUTED)))
+                .child(self.render_ng_multipliers(idx, cx)))
             .into_any_element()
     }
 }

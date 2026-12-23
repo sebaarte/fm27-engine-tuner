@@ -149,11 +149,11 @@ deploy_strings! {
         "ゲームフォルダにある{plugin}のバージョンは{hero}に対応していません。",
     ],
     ProtectedTarget => [
-        "這個檔名保留給英雄名單、重播快取及其相關檔案。請換個檔名再匯出。",
-        "此文件名保留给英雄名单、回放缓存及其相关文件。请更换文件名后再导出。",
-        "This filename is reserved for the hero list, replay cache, and their related files. Choose a different name.",
-        "히어로 명단, 리플레이 캐시 및 관련 파일에 예약된 파일 이름입니다. 다른 이름을 선택하세요.",
-        "このファイル名はヒーロー名簿、リプレイキャッシュおよび関連ファイル用です。別の名前で出力してください。",
+        "這個檔名保留給英雄名單、身價設定、重播快取及其相關檔案。請換個檔名再匯出。",
+        "此文件名保留给英雄名单、身价设置、回放缓存及其相关文件。请更换文件名后再导出。",
+        "This filename is reserved for the hero list, market settings, replay cache, and their related files. Choose a different name.",
+        "히어로 명단, 시장 가치 설정, 리플레이 캐시 및 관련 파일에 예약된 파일 이름입니다. 다른 이름을 선택하세요.",
+        "このファイル名はヒーロー名簿、市場価値設定、リプレイキャッシュおよび関連ファイル用です。別の名前で出力してください。",
     ],
     PluginTarget => [
         "ZIP 不能存放在任何 BepInEx/plugins/FM27EngineTuner 資料夾內。請換個位置。",

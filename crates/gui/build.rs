@@ -33,11 +33,13 @@ fn find_rc_exe() -> Option<PathBuf> {
     None
 }
 
-fn validate_staged_hook_exports(hook_dll: &Path) {
+fn validate_staged_hook_exports(hook_dll: &Path, target_os: &str) {
     let hook_bytes = fs::read(hook_dll).unwrap_or_else(|e| {
         panic!("Failed to read staged native hook at {}: {e}", hook_dll.display())
     });
-    for marker in REQUIRED_EXPORT_MARKERS {
+    let market_marker = (target_os == "windows" && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64"))
+        .then_some("fm27_hook_market_value_version");
+    for marker in REQUIRED_EXPORT_MARKERS.into_iter().chain(market_marker) {
         assert!(
             hook_bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
             "Staged {} is outdated (missing `{marker}` export). Rebuild crates/native-hook with the platform release script.",
@@ -99,7 +101,7 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
     }
 
     let (plugin_expr, panel_expr, hook_expr) = if require_bundle && both_staged {
-        validate_staged_hook_exports(&hook_dll);
+        validate_staged_hook_exports(&hook_dll, &target_os);
         let panel_s = if panel_exists {
             format!("Some(include_bytes!({:?}))", panel_dll.to_string_lossy())
         } else {

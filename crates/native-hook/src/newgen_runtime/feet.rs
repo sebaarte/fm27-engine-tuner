@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fm27_tuner_core::newgen::elite::weak_foot_counts;
 
-use super::{ENABLED, NewgenRules, PLAYER_BLOCK, PosCategory, primary_position, verify_code};
+use super::{ENABLED, NewgenRules, PLAYER_BLOCK, PosCategory, primary_position};
 use crate::{flair_boost::splitmix64, hook, logger, memory};
 
 const CALL: usize = 0x031EE871;
@@ -17,20 +17,21 @@ const POTENTIAL: usize = 0x266;
 type Normalize = unsafe extern "system" fn(*mut u8, *mut u8, u8, u8, *const u8);
 static FINALIZER: OnceLock<(Normalize, NewgenRules)> = OnceLock::new();
 
-pub(super) fn install(base: usize, rules: NewgenRules) -> Result<(), String> {
-    // Only the newgen finalizer's call, not other users of the normalization routine.
-    verify_code(
-        base,
+pub(super) const CODE_REGIONS: [(usize, usize, &str); 2] = [
+    (
         0x031EE7C5,
         221,
         "c89617614716472694b0bb9eeff124bf2251ca3b9229a17b0c8eab464936db6b",
-    )?;
-    verify_code(
-        base,
+    ),
+    (
         NORMALIZE,
         1175,
         "b297f8a6509c98eb50cd6a6484889db17205fe27f55b943ad8f1c73a1d5aba22",
-    )?;
+    ),
+];
+
+pub(super) fn install(base: usize, rules: NewgenRules) -> Result<(), String> {
+    // Only the newgen finalizer's call, not other users of the normalization routine.
     let original = unsafe { std::mem::transmute::<usize, Normalize>(base + NORMALIZE) };
     FINALIZER
         .set((original, rules))

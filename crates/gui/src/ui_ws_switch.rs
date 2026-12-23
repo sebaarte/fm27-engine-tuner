@@ -9,7 +9,7 @@ pub(crate) fn workspace_stage3d_slots(ws: Workspace) -> &'static [&'static str] 
     match ws {
         Workspace::Sandbox => &["sbx-pod-vanilla", "sbx-pod-tuned"],
         Workspace::AnimLib => &["anim-solo-stage"],
-        Workspace::Attr | Workspace::Star | Workspace::Hero | Workspace::Aging | Workspace::Newgen => &[],
+        Workspace::Attr | Workspace::Star | Workspace::Hero | Workspace::Aging | Workspace::Newgen | Workspace::Market => &[],
     }
 }
 
@@ -51,11 +51,19 @@ impl TunerApp {
                 self.render_aging_bench(cx),
                 self.render_aging_dossier(),
             ],
-            Workspace::Newgen => [
-                self.render_newgen_rail(cx),
-                self.render_newgen_bench(cx),
-                self.render_newgen_dossier(cx),
+            Workspace::Market => [
+                self.render_market_rail(cx),
+                self.render_market_bench(cx),
+                self.render_market_dossier(),
             ],
+            Workspace::Newgen => {
+                let results = self.ws.newgen.results(self.lang);
+                [
+                    self.render_newgen_rail(&results, cx),
+                    self.render_newgen_bench(&results, cx),
+                    self.render_newgen_dossier(&results, cx),
+                ]
+            }
         }
     }
 
@@ -79,10 +87,13 @@ impl TunerApp {
         if target == Workspace::Aging && self.ws.active != Workspace::Aging {
             self.reload_aging_from_disk();
         }
+        if target == Workspace::Market && self.ws.active != target {
+            self.reload_market();
+        }
         self.ws.active = target;
     }
 
-    /// Switches workspaces from `Ctrl+1..7`, exiting Free-Stage fullscreen/theater when returning to workbench tabs.
+    /// Switches workspaces from `Ctrl+1..8`, exiting Free-Stage fullscreen/theater when returning to workbench tabs.
     pub(crate) fn switch_workspace_from_shortcut(&mut self, target: Workspace, window: &mut Window) {
         let workbench = target.is_workbench();
         if window.is_fullscreen() && (workbench || self.ws.active != target) {

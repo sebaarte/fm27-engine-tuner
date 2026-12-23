@@ -94,6 +94,8 @@ pub enum EditTarget {
     HeroNote(u32),
     AnimSearch,
     SandboxSeed,
+    NewgenSearch,
+    NewgenAttrSearch,
     NewgenName(u32),
     NewgenNum(crate::newgen_desk::NewgenField),
 }
@@ -229,6 +231,7 @@ impl EditState {
             EditTarget::ProfileName | EditTarget::ImportSaveName => Some(MAX_PROFILE_NAME_CHARS),
             EditTarget::ProfileNote => Some(MAX_PROFILE_NOTE_CHARS),
             EditTarget::SandboxSeed => Some(12),
+            EditTarget::NewgenSearch | EditTarget::NewgenAttrSearch => Some(100),
             EditTarget::NewgenName(_) => Some(crate::newgen_desk::MAX_TEMPLATE_NAME_CHARS),
             EditTarget::NewgenNum(_) => Some(12),
             _ => None,
@@ -874,6 +877,7 @@ impl TunerApp {
             app.set_toast(ToastKind::Warning, w, None, cx);
         }
         app.ws.sandbox.localize_for_lang(startup_lang);
+        app.reload_market();
         app.reload_heroes(cx);
         app.start_anim_catalog_load(cx);
         app
@@ -1060,8 +1064,11 @@ impl TunerApp {
             EditTarget::HeroNote(uid) => self.ws.hero.note_seed(uid),
             EditTarget::AnimSearch => self.ws.anim.search_query.clone(),
             EditTarget::SandboxSeed => self.ws.sandbox.seed_input_text(),
+            EditTarget::NewgenSearch => self.ws.newgen.filters.query.clone(),
+            EditTarget::NewgenAttrSearch => self.ws.newgen.attr_query.clone(),
             EditTarget::NewgenName(id) => self.ws.newgen.template(id).and_then(|t| t.custom_name.clone()).unwrap_or_default(),
-            EditTarget::NewgenNum(f) => self.ws.newgen.format_field(f),
+            // Keep the current value as a placeholder, not a rounded draft to commit on blur.
+            EditTarget::NewgenNum(_) => String::new(),
         };
         self.editing = Some(EditState::new(target, init));
         window.focus(&self.focus_handle);
@@ -1114,6 +1121,12 @@ impl TunerApp {
             }
             EditTarget::AnimSearch => self.ws.anim.search_query = buf.to_string(),
             EditTarget::SandboxSeed => self.sync_sandbox_seed_input(buf),
+            EditTarget::NewgenSearch => {
+                if self.ws.newgen.filters.query != buf {
+                    self.ws.newgen.update_filters(|f| buf.clone_into(&mut f.query));
+                }
+            }
+            EditTarget::NewgenAttrSearch => buf.clone_into(&mut self.ws.newgen.attr_query),
             EditTarget::NewgenName(_) | EditTarget::NewgenNum(_) => {}
         }
     }
@@ -1153,6 +1166,21 @@ impl TunerApp {
         }
         if self.handle_star_keys(ev, window, cx) || self.handle_hero_dialog_keys(ev, cx) || self.handle_hero_keys(ev, window, cx) {
             return;
+        }
+        if self.ws.active == crate::ws::Workspace::Newgen && self.modal.is_none() && ctrl && !mods.alt {
+            if key.eq_ignore_ascii_case("f") {
+                if self.ws.newgen.view == crate::newgen_desk::NewgenView::Distributions {
+                    self.ws.newgen.view = crate::newgen_desk::NewgenView::Templates;
+                }
+                self.begin_edit(EditTarget::NewgenSearch, window, cx);
+                return;
+            }
+            if key.eq_ignore_ascii_case("s") {
+                if !ev.is_held {
+                    self.newgen_save(cx);
+                }
+                return;
+            }
         }
 
         if key == "escape" {
@@ -2137,6 +2165,7 @@ impl TunerApp {
         self.sync_deployed_cfg(&info.path, true, cx);
         sync_deploy_modal_scope(&mut self.modal, prev_scope, self.config.scope);
         self.fm27_info = Some(info);
+        self.reload_market();
         self.reload_heroes(cx);
         self.ws.anim.deploy.opt_in = false;
         self.ws.anim.deploy.disarm_revert();

@@ -10,7 +10,6 @@ use fm27_tuner_core::newgen::{
     DEPLOYED_NEWGEN_TEMPLATES_FILE, MAX_DEPLOYED_NEWGEN_BYTES, NEWGEN_ATTR_FIRST, NewgenRules, NewgenTemplate,
     PosCategory, parse_deployment, right_template_id, split_templates, vanilla_templates,
 };
-use sha2::{Digest, Sha256};
 
 use crate::{hook, logger, memory};
 
@@ -20,7 +19,6 @@ mod feet;
 const VTABLE: usize = 0x050A81D8;
 const LOCATOR: usize = 0x050A8320;
 const WRAPPER: usize = 0x03204750;
-const DLL_SHA: &str = "56f41570fc37ef339e31fa95646b5247c1c3d7fe2aea69f701a43d17783eb0e5";
 const ATTR_FIRST: usize = NEWGEN_ATTR_FIRST as usize;
 const PLAYER_BLOCK: usize = 0x150;
 
@@ -194,29 +192,29 @@ pub(crate) fn install(base: usize, cache_path: &Path) -> Result<(), String> {
         logger::info("Newgens: deployed settings match vanilla; no hook installed");
         return Ok(());
     }
-    let dll = memory::module_path_for_address(base).ok_or("cannot identify the loaded game_plugin.dll")?;
-    let mut dll = File::open(dll).map_err(|e| format!("cannot open game_plugin.dll: {e}"))?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut dll, &mut hash).map_err(|e| format!("cannot hash game_plugin.dll: {e}"))?;
-    if format!("{:x}", hash.finalize()) != DLL_SHA {
-        return Err("unsupported game_plugin.dll; expected FM27 27.2.1 Windows x64".into());
+    let mut regions = Vec::new();
+    if use_selector {
+        regions.extend([
+            (
+                WRAPPER,
+                714,
+                "ce0785df8c0ff042b7f2267f417fb125559ec897f6d59236e9ba467ab0aa99d0",
+            ),
+            (
+                0x031FA460,
+                2441,
+                "b5b377a760fd72b055b1e9b2ab343ce30b4aa7d2f2edacab0fd47050a53d2a19",
+            ),
+        ]);
     }
+    if custom_rules {
+        regions.extend(feet::CODE_REGIONS);
+    }
+    memory::verify_fm2721_code(base, &regions)?;
     let vtable = base + VTABLE;
     let slot = vtable + 4 * size_of::<usize>();
     let original = base + WRAPPER;
     if use_selector {
-        verify_code(
-            base,
-            WRAPPER,
-            714,
-            "ce0785df8c0ff042b7f2267f417fb125559ec897f6d59236e9ba467ab0aa99d0",
-        )?;
-        verify_code(
-            base,
-            0x031FA460,
-            2441,
-            "b5b377a760fd72b055b1e9b2ab343ce30b4aa7d2f2edacab0fd47050a53d2a19",
-        )?;
         if !memory::is_range_readable(vtable - 8, 48)
             || unsafe { ((vtable - 8) as *const usize).read() } != base + LOCATOR
             || unsafe { (slot as *const usize).read() } != original
@@ -288,20 +286,6 @@ fn matches_baseline(desired: &[NewgenTemplate], vanilla: &[NewgenTemplate]) -> b
                 v.mults,
             )
         })
-}
-
-fn verify_code(base: usize, rva: usize, len: usize, expected: &str) -> Result<(), String> {
-    let addr = base + rva;
-    if !memory::is_range_readable(addr, len) || !memory::is_address_executable(addr) {
-        return Err(format!("Newgens code at RVA {rva:#x} is not readable/executable"));
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, len) };
-    if format!("{:x}", Sha256::digest(bytes)) != expected {
-        return Err(format!(
-            "Newgens code at RVA {rva:#x} differs from the verified build"
-        ));
-    }
-    Ok(())
 }
 
 fn build_records(

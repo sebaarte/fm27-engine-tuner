@@ -7,22 +7,99 @@ use fm27_tuner_core::newgen::{
     MULT_MAX, MULT_MIN, NewgenParams, NewgenTemplate, ParamKey, PosCategory, WEIGHT_MAX, parse_templates_csv,
     serialize_templates_csv, split_templates, vanilla_templates,
 };
-use fm27_tuner_core::newgen_names::archetype_names;
+use fm27_tuner_core::newgen_names::{archetype_names, category_name, group_name, region_name, role_name};
+use gpui::{ScrollStrategy, UniformListScrollHandle};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const UNDO_LIMIT: usize = 100;
 /// Maximum characters in a custom template name.
 pub const MAX_TEMPLATE_NAME_CHARS: usize = 60;
-/// Rows rendered at once in the template table.
-pub const MAX_VISIBLE_ROWS: usize = 400;
 
 /// Main pane of the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NewgenView {
     #[default]
     Templates,
+    Overview,
     Distributions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateStatus {
+    #[default]
+    All,
+    Changed,
+    Added,
+    Disabled,
+}
+
+#[derive(Debug, Default)]
+pub struct TemplateFilters {
+    pub category: Option<PosCategory>,
+    pub region: Option<i32>,
+    pub size: Option<u8>,
+    pub group: Option<u8>,
+    pub role: Option<String>,
+    pub status: TemplateStatus,
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateSort {
+    #[default]
+    Table,
+    Name,
+    WeightDesc,
+    WeightAsc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverviewBy {
+    #[default]
+    Position,
+    Zone,
+    Role,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OverviewKey {
+    Position(PosCategory),
+    Zone(i32),
+    Role(String),
+}
+
+#[derive(Default)]
+pub struct TemplateStats {
+    pub heights: [usize; 3],
+    pub weight: u64,
+    pub changed: usize,
+    pub disabled: usize,
+}
+
+impl TemplateStats {
+    fn add(&mut self, t: &NewgenTemplate, state: TemplateState) {
+        self.heights[t.size_class as usize] += 1;
+        self.weight += u64::from(t.weight);
+        self.changed += usize::from(state != TemplateState::Vanilla);
+        self.disabled += usize::from(t.weight == 0);
+    }
+}
+
+#[derive(Default)]
+pub struct TemplateResults {
+    pub rows: Vec<usize>,
+    pub totals: TemplateStats,
+    pub categories: BTreeMap<PosCategory, usize>,
+    pub regions: BTreeMap<i32, usize>,
+}
+
+#[derive(Clone, Copy)]
+pub enum WeightEdit {
+    Increase,
+    Decrease,
+    Restore,
 }
 
 /// Numeric field editable from a stepper.
@@ -44,13 +121,19 @@ struct Snapshot {
 
 pub struct NewgenDesk {
     pub vanilla: Vec<NewgenTemplate>,
+    vanilla_by_id: BTreeMap<u32, usize>,
     pub templates: Vec<NewgenTemplate>,
     pub params: NewgenParams,
     saved: Snapshot,
     pub view: NewgenView,
-    pub cat_filter: Option<PosCategory>,
-    pub region_filter: Option<i32>,
-    pub size_filter: Option<u8>,
+    pub filters: TemplateFilters,
+    pub sort: TemplateSort,
+    pub overview_by: OverviewBy,
+    pub list_scroll: UniformListScrollHandle,
+    pub bulk_open: bool,
+    pub show_attrs: bool,
+    pub attr_query: String,
+    pub changed_attrs_only: bool,
     pub selected: Option<u32>,
     pub preview_ca: i32,
     pub preview_pa: i32,
@@ -63,6 +146,7 @@ pub struct NewgenDesk {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     names: Vec<String>,
+    search_text: Vec<String>,
     names_key: Option<(Lang, u64)>,
     revision: u64,
 }
@@ -80,12 +164,18 @@ impl NewgenDesk {
         Self {
             saved: Snapshot { templates: vanilla.clone(), params: params.clone() },
             templates: vanilla.clone(),
+            vanilla_by_id: vanilla.iter().enumerate().map(|(i, t)| (t.id, i)).collect(),
             vanilla,
             params,
             view: NewgenView::Templates,
-            cat_filter: Some(PosCategory::Amr),
-            region_filter: None,
-            size_filter: None,
+            filters: TemplateFilters::default(),
+            sort: TemplateSort::default(),
+            overview_by: OverviewBy::default(),
+            list_scroll: UniformListScrollHandle::new(),
+            bulk_open: false,
+            show_attrs: false,
+            attr_query: String::new(),
+            changed_attrs_only: false,
             selected: None,
             preview_ca: 60,
             preview_pa: 130,
@@ -98,6 +188,7 @@ impl NewgenDesk {
             undo: Vec::new(),
             redo: Vec::new(),
             names: Vec::new(),
+            search_text: Vec::new(),
             names_key: None,
             revision: 0,
         }
@@ -132,6 +223,9 @@ impl NewgenDesk {
         self.armed_delete = None;
         self.armed_reset = false;
         self.armed_elite = false;
+        if self.selected.is_some_and(|id| self.template(id).is_none()) {
+            self.selected = None;
+        }
     }
 
     /// Records an undo step, then applies `f`; drops the step when nothing changed.
@@ -168,12 +262,13 @@ impl NewgenDesk {
         !self.undo.is_empty()
     }
 
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     fn restore(&mut self, s: Snapshot) {
         self.templates = s.templates;
         self.params = s.params;
-        if self.selected.is_some_and(|id| self.template(id).is_none()) {
-            self.selected = None;
-        }
         self.touch();
     }
 
@@ -182,7 +277,8 @@ impl NewgenDesk {
     }
 
     pub fn vanilla_of(&self, id: u32) -> Option<&NewgenTemplate> {
-        self.vanilla.iter().find(|t| t.id == id)
+        // Right-flank copies have separate IDs interleaved with the original rows.
+        self.vanilla_by_id.get(&id).map(|&idx| &self.vanilla[idx])
     }
 
     /// Change state of one template against the vanilla table.
@@ -202,11 +298,11 @@ impl NewgenDesk {
         for t in &self.templates {
             match self.template_state(t) {
                 TemplateState::Added => added += 1,
-                TemplateState::Modified => modified += 1,
-                _ => {}
+                TemplateState::Modified | TemplateState::Renamed => modified += 1,
+                TemplateState::Vanilla => {}
             }
         }
-        let removed = self.vanilla.iter().filter(|v| self.template(v.id).is_none()).count();
+        let removed = self.vanilla.len() - (self.templates.len() - added);
         (modified, added, removed, self.params.diff_count(&NewgenParams::default()))
     }
 
@@ -223,6 +319,7 @@ impl NewgenDesk {
     pub fn names(&mut self, lang: Lang) -> &[String] {
         if self.names_key != Some((lang, self.revision)) || self.names.len() != self.templates.len() {
             self.names = archetype_names(&self.templates, lang);
+            self.search_text.clear();
             self.names_key = Some((lang, self.revision));
         }
         &self.names
@@ -238,18 +335,124 @@ impl NewgenDesk {
         t.custom_name.clone().unwrap_or_else(|| self.cached_name(idx).to_owned())
     }
 
-    /// Indices of templates matching the rail filters.
-    pub fn visible(&self) -> Vec<usize> {
-        self.templates
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                self.cat_filter.is_none_or(|c| t.category == c)
-                    && self.region_filter.is_none_or(|r| t.region == r)
-                    && self.size_filter.is_none_or(|s| t.size_class == s)
-            })
-            .map(|(i, _)| i)
-            .collect()
+    pub fn update_filters(&mut self, update: impl FnOnce(&mut TemplateFilters)) {
+        let previous_category = self.filters.category;
+        update(&mut self.filters);
+        if previous_category != self.filters.category && self.filters.category.is_some() {
+            self.selected = None;
+        }
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Center);
+        self.bulk_open = false;
+        self.armed_delete = None;
+        self.armed_reset = false;
+        self.armed_elite = false;
+    }
+
+    pub fn drill_down(&mut self, key: &OverviewKey, size: Option<u8>) {
+        self.update_filters(|f| {
+            match key {
+                OverviewKey::Position(cat) => f.category = Some(*cat),
+                OverviewKey::Zone(region) => f.region = Some(*region),
+                OverviewKey::Role(role) => f.role = Some(role.clone()),
+            }
+            if let Some(size) = size {
+                f.size = Some(size);
+            }
+        });
+        self.selected = None;
+        self.view = NewgenView::Templates;
+    }
+
+    /// One filtered set for the list, overview and batch edits. Facet counts omit their own filter.
+    pub fn results(&mut self, lang: Lang) -> TemplateResults {
+        self.names(lang);
+        let f = &self.filters;
+        let query = f.query.to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
+        if !words.is_empty() && self.search_text.is_empty() {
+            self.search_text = self.templates.iter().zip(&self.names).map(|(t, auto)| {
+                format!("{} {} {auto} {} {} {} {} {} {} {}",
+                    t.id, t.custom_name.as_deref().unwrap_or(""), t.role, role_name(&t.role, lang),
+                    t.category.code(), category_name(t.category, lang), t.region, region_name(t.region, lang),
+                    group_name(t.dominant_group, lang),
+                ).to_lowercase()
+            }).collect();
+        }
+        let mut results = TemplateResults::default();
+        for (i, t) in self.templates.iter().enumerate() {
+            if f.size.is_some_and(|s| t.size_class != s)
+                || f.group.is_some_and(|g| t.dominant_group != g)
+                || f.role.as_ref().is_some_and(|role| t.role != *role)
+            {
+                continue;
+            }
+            let state = self.template_state(t);
+            let matches = match f.status {
+                TemplateStatus::All => true,
+                TemplateStatus::Changed => state != TemplateState::Vanilla,
+                TemplateStatus::Added => state == TemplateState::Added,
+                TemplateStatus::Disabled => t.weight == 0,
+            };
+            if !matches {
+                continue;
+            }
+            if !words.iter().all(|&word| match word.strip_prefix('#') {
+                Some(id) => id.parse::<u32>() == Ok(t.id),
+                None => self.search_text[i].contains(word),
+            }) {
+                continue;
+            }
+            let category = f.category.is_none_or(|c| t.category == c);
+            let region = f.region.is_none_or(|r| t.region == r);
+            if region {
+                *results.categories.entry(t.category).or_default() += 1;
+            }
+            if category {
+                *results.regions.entry(t.region).or_default() += 1;
+            }
+            if category && region {
+                results.rows.push(i);
+                results.totals.add(t, state);
+            }
+        }
+        match self.sort {
+            TemplateSort::Table => {}
+            TemplateSort::Name => results.rows.sort_by_cached_key(|&i| self.display_name(i).to_lowercase()),
+            TemplateSort::WeightDesc => results.rows.sort_by_key(|&i| std::cmp::Reverse(self.templates[i].weight)),
+            TemplateSort::WeightAsc => results.rows.sort_by_key(|&i| self.templates[i].weight),
+        }
+        results
+    }
+
+    pub fn overview(&self, rows: &[usize], by: OverviewBy) -> BTreeMap<OverviewKey, TemplateStats> {
+        let mut groups = BTreeMap::<_, TemplateStats>::new();
+        for &idx in rows {
+            let t = &self.templates[idx];
+            let key = match by {
+                OverviewBy::Position => OverviewKey::Position(t.category),
+                OverviewBy::Zone => OverviewKey::Zone(t.region),
+                OverviewBy::Role => OverviewKey::Role(t.role.clone()),
+            };
+            groups.entry(key).or_default().add(t, self.template_state(t));
+        }
+        groups
+    }
+
+    pub fn edit_weights(&mut self, rows: &[usize], action: WeightEdit) -> bool {
+        let weights: Vec<_> = rows.iter().filter_map(|&idx| {
+            let t = &self.templates[idx];
+            let weight = match action {
+                WeightEdit::Increase => ((t.weight * 11 + 5) / 10).min(WEIGHT_MAX),
+                WeightEdit::Decrease => (t.weight * 9 + 5) / 10,
+                WeightEdit::Restore => self.vanilla_of(t.id)?.weight,
+            };
+            (t.weight != weight).then_some((idx, weight))
+        }).collect();
+        self.edit(|ts, _| {
+            for (idx, weight) in weights {
+                ts[idx].weight = weight;
+            }
+        })
     }
 
     /// Zones present in the table or vanilla, in known order then custom.
@@ -271,42 +474,64 @@ impl NewgenDesk {
     }
 
     /// Duplicates `id` (or a template matching the filters) into a new row and selects it.
-    pub fn add_template(&mut self, from: Option<u32>) -> Option<u32> {
+    pub fn add_template(&mut self, from: Option<u32>, lang: Lang) -> Option<u32> {
+        let first = self.results(lang).rows.first().copied();
         let src = from
             .and_then(|id| self.template(id))
-            .or_else(|| self.visible().first().map(|&i| &self.templates[i]))
+            .or_else(|| first.map(|i| &self.templates[i]))
+            .or_else(|| self.templates.iter().chain(&self.vanilla).find(|t| {
+                self.filters.category.is_none_or(|c| t.category == c)
+                    && self.filters.role.as_ref().is_none_or(|role| t.role == *role)
+            }))
             .or_else(|| self.templates.first())
             .or_else(|| self.vanilla.first())?
             .clone();
         let id = self.next_id();
         let mut t = NewgenTemplate { id, custom_name: None, ..src };
         if from.is_none() {
-            if let Some(c) = self.cat_filter.filter(|c| *c != t.category) {
+            if let Some(c) = self.filters.category.filter(|c| *c != t.category) {
                 t.category = c;
                 if let Some(v) = self.vanilla.iter().find(|v| v.category == c) {
                     t.role = v.role.clone();
                     t.mults = v.mults;
                 }
             }
-            if let Some(r) = self.region_filter {
+            if let Some(r) = self.filters.region {
                 t.region = r;
             }
-            if let Some(s) = self.size_filter {
+            if let Some(s) = self.filters.size {
                 t.size_class = s;
+            }
+            if let Some(g) = self.filters.group {
+                t.dominant_group = g;
+            }
+            if self.filters.status == TemplateStatus::Disabled {
+                t.weight = 0;
             }
         }
         let pos = from.and_then(|f| self.templates.iter().position(|x| x.id == f)).map_or(self.templates.len(), |p| p + 1);
         self.edit(|ts, _| ts.insert(pos, t));
         self.selected = Some(id);
+        self.reveal_selected(lang);
         Some(id)
     }
 
-    pub fn delete_template(&mut self, id: u32) -> bool {
-        let changed = self.edit(|ts, _| ts.retain(|t| t.id != id));
-        if changed && self.selected == Some(id) {
-            self.selected = None;
+    pub fn reveal_selected(&mut self, lang: Lang) {
+        let Some(id) = self.selected else { return };
+        let Some(idx) = self.templates.iter().position(|t| t.id == id) else { return };
+        let mut results = self.results(lang);
+        if !results.rows.contains(&idx) {
+            self.update_filters(|f| *f = TemplateFilters::default());
+            results = self.results(lang);
         }
-        changed
+        if let Some(row) = results.rows.iter().position(|&i| i == idx) {
+            self.list_scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        self.view = NewgenView::Templates;
+    }
+
+    pub fn delete_template(&mut self, id: u32) -> bool {
+        self.edit(|ts, _| ts.retain(|t| t.id != id))
     }
 
     /// Reverts one template to its vanilla data (keeps nothing custom).
@@ -370,7 +595,7 @@ impl NewgenDesk {
     pub fn format_field(&self, f: NewgenField) -> String {
         let Some(v) = self.field_value(f) else { return String::new() };
         match f {
-            NewgenField::Mult(..) => format!("{v:.2}"),
+            NewgenField::Mult(..) => format!("{v:.3}"),
             NewgenField::Param(k) => k.spec().format(v),
             _ => format!("{v:.0}"),
         }
@@ -474,9 +699,6 @@ impl NewgenDesk {
         let parsed = split_templates(parse_templates_csv(&text)?);
         let n = parsed.len();
         self.edit(|ts, _| *ts = parsed);
-        if self.selected.is_some_and(|id| self.template(id).is_none()) {
-            self.selected = None;
-        }
         Ok(n)
     }
 }
@@ -523,7 +745,7 @@ mod tests {
         assert!(d.commit_text(NewgenField::Mult(id, 0), "1,5"));
         assert!(!d.commit_text(NewgenField::Mult(id, 0), "abc"));
         assert_eq!(d.template_state(d.template(id).unwrap()), TemplateState::Modified);
-        let new_id = d.add_template(Some(id)).unwrap();
+        let new_id = d.add_template(Some(id), Lang::En).unwrap();
         assert!(new_id >= 10_000);
         assert!(d.delete_template(0));
         assert_eq!(d.vanilla_diff(), (1, 1, 1, 0));
@@ -540,15 +762,138 @@ mod tests {
         assert!(!d.set_name(id, "   "), "blank name keeps the generated one");
         assert!(d.set_name(id, "Ailier anglais rapide"));
         assert_eq!(d.template_state(d.template(id).unwrap()), TemplateState::Renamed);
+        assert_eq!(d.change_count(), 1);
+    }
+
+    #[test]
+    fn search_combines_localized_names_exact_ids_and_filters_without_changing_table_order() {
+        let mut d = NewgenDesk::default();
+        let idx = d.templates.iter().rposition(|t| t.category == PosCategory::Amr && t.region == 769).unwrap();
+        let t = d.templates[idx].clone();
+        assert!(idx >= 400);
+        let generated = d.names(Lang::En)[idx].clone();
+        d.set_name(t.id, "Mon Ailier");
+        d.update_filters(|f| {
+            f.category = Some(t.category);
+            f.region = Some(t.region);
+            f.size = Some(t.size_class);
+            f.group = Some(t.dominant_group);
+            f.status = TemplateStatus::Changed;
+            f.query = format!("#{} aILIER france AMR {generated}", t.id);
+        });
+        assert_eq!(d.results(Lang::En).rows, [idx]);
+        d.update_filters(|f| f.query = format!("#{} {} {}", t.id, t.role, region_name(769, Lang::Ja)));
+        assert_eq!(d.results(Lang::Ja).rows, [idx]);
+        d.update_filters(|f| f.region = Some(765));
+        let none = d.results(Lang::Ja);
+        assert!(none.rows.is_empty());
+        assert_eq!(none.regions.get(&769), Some(&1));
+        d.update_filters(|f| *f = TemplateFilters { query: "#1".into(), ..Default::default() });
+        assert_eq!(d.results(Lang::En).rows, [1]);
+        d.update_filters(|f| *f = TemplateFilters::default());
+        d.sort = TemplateSort::WeightDesc;
+        let all = d.results(Lang::En);
+        assert_eq!(all.rows.len(), d.templates.len());
+        assert!(all.rows.windows(2).all(|pair| d.templates[pair[0]].weight >= d.templates[pair[1]].weight));
+        assert!(d.undo());
+        assert!(!d.is_dirty());
+        assert_eq!(d.templates, d.vanilla);
+    }
+
+    #[test]
+    fn overview_drills_into_the_exact_role_and_height_preserving_scope_and_zeroes() {
+        let mut d = NewgenDesk::default();
+        d.update_filters(|f| {
+            f.category = Some(PosCategory::Amr);
+            f.region = Some(765);
+        });
+        let target = d.templates.iter().position(|t| {
+            t.category == PosCategory::Amr && t.region == 765 && t.role == "Winger" && t.size_class == 1
+        }).unwrap();
+        d.set_field(NewgenField::Weight(d.templates[target].id), 0.0);
+        let scope = d.results(Lang::En);
+        assert!(scope.totals.weight > 0);
+        let key = OverviewKey::Role("Winger".into());
+        let by_role = d.overview(&scope.rows, OverviewBy::Role);
+        let winger = &by_role[&key];
+        assert_eq!((winger.changed, winger.disabled), (1, 1));
+        assert_eq!(by_role.values().map(|s| s.weight).sum::<u64>(), scope.totals.weight);
+        d.drill_down(&key, Some(1));
+        let filtered = d.results(Lang::En);
+        assert_eq!(filtered.rows.len(), winger.heights[1]);
+        for i in filtered.rows {
+            let t = &d.templates[i];
+            assert_eq!((t.role.as_str(), t.category, t.region, t.size_class), ("Winger", PosCategory::Amr, 765, 1));
+        }
+        d.update_filters(|f| f.status = TemplateStatus::Disabled);
+        assert_eq!(d.results(Lang::En).rows, [target]);
+        assert!(d.undo());
+        assert!(d.results(Lang::En).rows.is_empty());
+    }
+
+    #[test]
+    fn new_rows_remain_reachable_from_empty_filters_and_exact_searches() {
+        let mut d = NewgenDesk::default();
+        d.update_filters(|f| {
+            f.role = Some("InsideForward".into());
+            f.region = Some(769);
+            f.status = TemplateStatus::Disabled;
+        });
+        assert!(d.results(Lang::En).rows.is_empty());
+        let id = d.add_template(None, Lang::En).unwrap();
+        let t = d.template(id).unwrap();
+        assert_eq!((t.role.as_str(), t.region, t.weight), ("InsideForward", 769, 0));
+        assert_eq!(d.results(Lang::En).rows, [d.templates.len() - 1]);
+        d.update_filters(|f| f.query = format!("#{id}"));
+        let copy = d.add_template(Some(id), Lang::En).unwrap();
+        assert_eq!(d.selected, Some(copy));
+        assert!(d.results(Lang::En).rows.iter().any(|&i| d.templates[i].id == copy));
+        assert!(d.reset_to_vanilla());
+        assert_eq!(d.selected, None);
+    }
+
+    #[test]
+    fn batch_weights_use_every_match_are_bounded_and_undo_together() {
+        let mut d = NewgenDesk::default();
+        let id = d.add_template(Some(0), Lang::En).unwrap();
+        d.set_field(NewgenField::Weight(id), 100.0);
+        d.set_field(NewgenField::Weight(0), 0.0);
+        d.set_field(NewgenField::Weight(1), 99_999.0);
+        let before = d.templates.clone();
+        let all = d.results(Lang::En);
+        assert!(d.edit_weights(&all.rows, WeightEdit::Increase));
+        assert_eq!(d.template(0).unwrap().weight, 0);
+        assert_eq!(d.template(1).unwrap().weight, WEIGHT_MAX);
+        assert_eq!(d.template(id).unwrap().weight, 110);
+        assert_eq!(d.template(652).unwrap().weight, 202);
+        assert!(d.undo());
+        assert_eq!(d.templates, before);
+        assert!(d.redo());
+        d.update_filters(|f| f.status = TemplateStatus::Added);
+        let added = d.results(Lang::En);
+        assert!(d.edit_weights(&added.rows, WeightEdit::Decrease));
+        assert_eq!(d.template(id).unwrap().weight, 99);
+        assert_eq!(d.template(652).unwrap().weight, 202);
+        assert!(d.edit_weights(&all.rows, WeightEdit::Restore));
+        assert_eq!(d.template(id).unwrap().weight, 99);
+        assert_eq!(d.vanilla_diff(), (0, 1, 0, 0));
+        assert!(!d.edit_weights(&all.rows, WeightEdit::Restore));
+        assert!(d.undo());
+        assert_eq!(d.template(652).unwrap().weight, 202);
     }
 
     #[test]
     fn sided_edits_only_change_the_selected_pool_and_can_be_undone() {
         let mut d = NewgenDesk::default();
-        let id = d.templates[d.visible()[0]].id;
+        d.update_filters(|f| f.category = Some(PosCategory::Amr));
+        let right_idx = d.results(Lang::En).rows[0];
+        let id = d.templates[right_idx].id;
         assert_eq!(d.template(id).unwrap().category, PosCategory::Amr);
-        d.cat_filter = Some(PosCategory::Aml);
-        let left = d.templates[d.visible()[0]].clone();
+        d.selected = Some(id);
+        d.update_filters(|f| f.category = Some(PosCategory::Aml));
+        assert_eq!(d.selected, None);
+        let left_idx = d.results(Lang::En).rows[0];
+        let left = d.templates[left_idx].clone();
         d.set_field(NewgenField::Weight(id), 0.0);
         assert_eq!(d.template(left.id), Some(&left));
         assert_eq!(d.vanilla_diff(), (1, 0, 0, 0));
@@ -624,7 +969,7 @@ mod tests {
         let dir = temp_dir("elite");
         let (tp, pp) = (dir.join("newgen_templates.csv"), dir.join("newgen_params.cfg"));
         let mut d = NewgenDesk::load_from(tp.clone(), pp.clone());
-        d.add_template(Some(652)).unwrap();
+        d.add_template(Some(652), Lang::En).unwrap();
         d.set_field(NewgenField::LeftFoot(PosCategory::Amr), 89.0);
         d.set_field(NewgenField::Param(ParamKey::WeakBase1), 12.0);
         let before = d.snapshot();
