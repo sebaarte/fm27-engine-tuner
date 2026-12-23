@@ -17,6 +17,7 @@ pub(crate) fn nav_tab_label(target: Workspace, lang: Lang) -> &'static str {
         Workspace::AnimLib => pick(lang, "動作庫", "动作库", "Move Library", "동작 라이브러리", "動作ライブラリ"),
         Workspace::Aging => pick(lang, "衰退", "衰退", "Aging", "노화", "衰え"),
         Workspace::Newgen => pick(lang, "新生球員", "新生球员", "Newgens", "유망주 생성", "ニューゲン"),
+        Workspace::Market => pick(lang, "市場身價", "市场身价", "Market Value", "시장 가치", "市場価値"),
     }
 }
 
@@ -58,7 +59,7 @@ struct NavTabView {
 }
 
 impl TunerApp {
-    /// Renders the global 44px 5-tab top navigation bar per visual spec §3.
+    /// Renders the global 44px top navigation bar.
     pub(crate) fn render_top_nav_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let logical_w = self.window_size.0 / self.last_scale_out.effective_scale.max(0.5);
         let nav_tabs = div()
@@ -69,7 +70,7 @@ impl TunerApp {
             .gap(u(2.))
             .children(Workspace::ALL.into_iter().map(|target| {
                 let view = self.nav_tab_view(target);
-                self.render_nav_tab(view, cx)
+                self.render_nav_tab(view, logical_w < 1200., cx)
             }));
         div()
             .flex_none()
@@ -88,8 +89,8 @@ impl TunerApp {
     }
 
     fn render_nav_left(&self, logical_w: f32) -> AnyElement {
-        let show_version = logical_w >= 1120.0;
-        let show_brand_text = logical_w >= 960.0;
+        let show_version = logical_w >= 1320.0;
+        let show_brand_text = logical_w >= 1120.0;
         div()
             .flex_1()
             .min_w_0()
@@ -159,7 +160,7 @@ impl TunerApp {
                 .text_size(u(11.5)).font_weight(FontWeight::MEDIUM).text_color(c(tok::MUTED))
                 .whitespace_nowrap().flex().items_center().cursor(CursorStyle::PointingHand)
         };
-        let show_kbd = logical_w >= 1100.0;
+        let show_kbd = logical_w >= 1250.0;
         let dark = self.theme.is_dark();
         let theme_lbl = if dark {
             self.t("淺色", "浅色", "Light", "라이트", "ライト")
@@ -277,6 +278,10 @@ impl TunerApp {
                 let (dot1, dot2, badge, detail) = self.newgen_nav_status();
                 NavTabView { target, label, dots: [Some(dot1), dot2], badge, tip: format!("{label} · {shortcut} · {detail}") }
             }
+            Workspace::Market => {
+                let (dots, detail) = self.market_status();
+                NavTabView { target, label, dots, badge: None, tip: format!("{label} · {shortcut} · {detail}") }
+            }
         }
     }
 
@@ -353,7 +358,7 @@ impl TunerApp {
         (dot1, dot2, badge, detail)
     }
 
-    fn render_nav_tab(&self, view: NavTabView, cx: &mut Context<Self>) -> AnyElement {
+    fn render_nav_tab(&self, view: NavTabView, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let on = self.ws.active == view.target;
         let target = view.target;
         let has_dots = view.dots[0].is_some() || view.dots[1].is_some();
@@ -363,8 +368,10 @@ impl TunerApp {
 
         div()
             .id(SharedString::from(format!("nav-tab-{target:?}")))
-            .relative().flex_none().h(u(32.)).min_w(u(64.)).px(u(10.)).rounded(u(7.))
-            .flex().items_center().justify_center().gap(u(6.))
+            .relative().flex_none().h(u(32.)).rounded(u(7.))
+            .when(compact, |d| d.px(u(5.)).gap(u(3.)))
+            .when(!compact, |d| d.min_w(u(64.)).px(u(10.)).gap(u(6.)))
+            .flex().items_center().justify_center()
             .text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
             .cursor(CursorStyle::PointingHand)
             .tooltip(text_tip(tip, font, scale))
@@ -401,11 +408,11 @@ mod tests {
     #[test]
     fn nav_labels_match_spec_across_five_languages() {
         let expected = [
-            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫", "衰退", "新生球員"]),
-            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库", "衰退", "新生球员"]),
-            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library", "Aging", "Newgens"]),
-            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리", "노화", "유망주 생성"]),
-            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ", "衰え", "ニューゲン"]),
+            (Lang::ZhTw, ["屬性", "明星", "英雄", "沙盒", "動作庫", "衰退", "新生球員", "市場身價"]),
+            (Lang::ZhCn, ["属性", "明星", "英雄", "沙盒", "动作库", "衰退", "新生球员", "市场身价"]),
+            (Lang::En, ["Attributes", "Stars", "Heroes", "Sandbox", "Move Library", "Aging", "Newgens", "Market Value"]),
+            (Lang::Ko, ["능력치", "스타", "히어로", "샌드박스", "동작 라이브러리", "노화", "유망주 생성", "시장 가치"]),
+            (Lang::Ja, ["能力値", "スター", "ヒーロー", "サンドボックス", "動作ライブラリ", "衰え", "ニューゲン", "市場価値"]),
         ];
         for (lang, row) in expected {
             for (ws, label) in Workspace::ALL.into_iter().zip(row) {

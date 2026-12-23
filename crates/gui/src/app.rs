@@ -877,6 +877,7 @@ impl TunerApp {
             app.set_toast(ToastKind::Warning, w, None, cx);
         }
         app.ws.sandbox.localize_for_lang(startup_lang);
+        app.reload_market();
         app.reload_heroes(cx);
         app.start_anim_catalog_load(cx);
         app
@@ -2164,6 +2165,7 @@ impl TunerApp {
         self.sync_deployed_cfg(&info.path, true, cx);
         sync_deploy_modal_scope(&mut self.modal, prev_scope, self.config.scope);
         self.fm27_info = Some(info);
+        self.reload_market();
         self.reload_heroes(cx);
         self.ws.anim.deploy.opt_in = false;
         self.ws.anim.deploy.disarm_revert();

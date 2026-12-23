@@ -229,20 +229,24 @@ fn alloc_near(near: usize) -> Option<usize> {
     None
 }
 
-/// `jmp [rip+0]; dq target`, then seals the page as RX.
-///
-/// # Safety
-/// `stub` must be a fresh RWX page from [`alloc_near`].
+/// Builds a rel32-reachable `jmp [rip+0]; dq target` and seals the page as RX.
 #[cfg(windows)]
-unsafe fn write_jump_stub(stub: usize, target: usize) {
-    use crate::win32::{PAGE_EXECUTE_READ, VirtualProtect};
+pub(crate) fn near_jump_stub(call: usize, target: usize) -> Result<usize, String> {
+    use crate::win32::{FlushInstructionCache, GetCurrentProcess, PAGE_EXECUTE_READ, VirtualFree, VirtualProtect};
+    let stub = alloc_near(call).ok_or("no free page within ±2 GiB of the call")?;
     let mut code = [0xFFu8, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     code[6..].copy_from_slice(&target.to_le_bytes());
     let mut old = 0u32;
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len());
-        VirtualProtect(stub as *mut _, 0x1000, PAGE_EXECUTE_READ, &mut old);
+        if VirtualProtect(stub as *mut _, 0x1000, PAGE_EXECUTE_READ, &mut old) == 0
+            || FlushInstructionCache(GetCurrentProcess(), stub as *const _, code.len()) == 0
+        {
+            VirtualFree(stub as *mut _, 0, 0x8000);
+            return Err("could not prepare executable jump stub".into());
+        }
     }
+    Ok(stub)
 }
 
 /// Locates the unique call site in `game_plugin` and retargets it to [`progression_wrapper`].
@@ -266,8 +270,7 @@ pub unsafe fn install(module_base: usize) -> Result<(), String> {
     if !crate::win32::is_address_executable(orig) {
         return Err(format!("progression routine {orig:#x} is not executable"));
     }
-    let stub = alloc_near(call).ok_or("no free page within ±2 GiB of the progression call")?;
-    unsafe { write_jump_stub(stub, progression_wrapper as *const () as usize) };
+    let stub = near_jump_stub(call, progression_wrapper as *const () as usize)?;
     let new_rel = i32::try_from(stub as isize - (call as isize + 5)).map_err(|_| "stub out of rel32 reach")?;
     let mut old = 0u32;
 
@@ -319,9 +322,8 @@ mod tests {
             person as usize + flag as usize
         }
         let here = target as *const () as usize;
-        let stub = alloc_near(here).expect("near page");
+        let stub = near_jump_stub(here, here).expect("near page");
         assert!(i32::try_from(stub as isize - here as isize).is_ok());
-        unsafe { write_jump_stub(stub, here) };
         let via: ProgressionFn = unsafe { std::mem::transmute(stub) };
         assert_eq!(unsafe { via(0x1000 as *mut u8, 7) }, 0x1007);
     }
