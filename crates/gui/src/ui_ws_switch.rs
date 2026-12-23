@@ -51,11 +51,14 @@ impl TunerApp {
                 self.render_aging_bench(cx),
                 self.render_aging_dossier(),
             ],
-            Workspace::Newgen => [
-                self.render_newgen_rail(cx),
-                self.render_newgen_bench(cx),
-                self.render_newgen_dossier(cx),
-            ],
+            Workspace::Newgen => {
+                let results = self.ws.newgen.results(self.lang);
+                [
+                    self.render_newgen_rail(&results, cx),
+                    self.render_newgen_bench(&results, cx),
+                    self.render_newgen_dossier(&results, cx),
+                ]
+            }
         }
     }
 

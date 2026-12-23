@@ -207,7 +207,7 @@ impl TunerApp {
                         .text_size(u(10.5))
                         .text_color(c(tok::MUTED))
                         .whitespace_nowrap()
-                        .child("Ctrl 1–6"),
+                        .child(format!("Ctrl 1–{}", Workspace::ALL.len())),
                 )
             })
             .into_any_element()
