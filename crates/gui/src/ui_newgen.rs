@@ -115,6 +115,27 @@ impl TunerApp {
         cx.notify();
     }
 
+    fn newgen_deploy_templates(&mut self, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        let result = self.fm27_info.as_ref()
+            .ok_or_else(|| self.t("請先在部署頁面選擇 FM27。", "请先在部署页面选择 FM27。", "Select your FM27 installation in Deploy first.", "배포에서 FM27 설치를 먼저 선택하세요.", "先に配備で FM27 のインストール先を選択してください。").to_owned())
+            .and_then(|info| {
+                let cfg = crate::app::installed_levers_path(&info.path);
+                self.ws.newgen.deploy_templates(cfg.parent().expect("plugin directory"), self.lang)
+            });
+        match result {
+            Ok(path) => self.set_toast(ToastKind::Success, self.t(
+                "模板已部署；重新啟動 FM27。常數僅供模擬。",
+                "模板已部署；重启 FM27。常数仅供模拟。",
+                "Templates deployed. Restart FM27; constants remain simulation-only.",
+                "템플릿을 배포했습니다. FM27을 다시 시작하세요. 상수는 시뮬레이션 전용입니다.",
+                "テンプレートを配備しました。FM27 を再起動してください。定数はシミュレーション専用です。",
+            ), Some(path), cx),
+            Err(e) => self.set_toast(ToastKind::Error, e, None, cx),
+        }
+        cx.notify();
+    }
+
     fn newgen_export(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         let Some(path) = rfd::FileDialog::new()
@@ -612,6 +633,18 @@ impl TunerApp {
                     .when(dirty, |d| d.child(div().w(u(6.)).h(u(6.)).rounded(u(999.)).bg(c(tok::WARN))))
                     .child(self.t("儲存", "保存", "Save", "저장", "保存")),
             )
+            .when(cfg!(all(windows, target_arch = "x86_64")), |d| d.child(
+                topbar_pill("ng-deploy", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.newgen_deploy_templates(cx)))
+                    .child(self.t("部署模板", "部署模板", "Deploy templates", "템플릿 배포", "テンプレートを配備")),
+            ))
+            .child(note(self.t(
+                "FM27 27.2.1 Windows x64：部署後重新啟動。名稱、手動分組與常數僅供本機使用。",
+                "FM27 27.2.1 Windows x64：部署后重启。名称、手动分组与常数仅供本机使用。",
+                "FM27 27.2.1 Windows x64: restart after deploying. Names, manual groups and constants stay local.",
+                "FM27 27.2.1 Windows x64: 배포 후 다시 시작하세요. 이름, 수동 그룹, 상수는 로컬 전용입니다.",
+                "FM27 27.2.1 Windows x64：配備後に再起動。名前、手動グループ、定数はローカル専用です。",
+            ).to_owned(), tok::MUTED))
             .into_any_element()
     }
 
@@ -1069,14 +1102,7 @@ impl TunerApp {
                             "Click a template in the list to edit its name, role, zone, height, weight and its 54 attribute multipliers. Edits are saved locally (AppData) and can be exported as CSV.",
                             "목록에서 템플릿을 클릭하면 이름, 역할, 지역, 키, 가중치와 54개 능력치 배율을 수정할 수 있습니다. 변경은 로컬(AppData)에 저장되며 CSV로 내보낼 수 있습니다.",
                             "一覧のテンプレートをクリックすると、名前・役割・地域・身長・重み・54 項目の能力倍率を編集できます。変更はローカル（AppData）に保存され、CSV に出力できます。",
-                        ).to_owned(), tok::MUTED))
-                        .child(note(self.t(
-                            "注意：目前遊戲內掛鉤尚未把這些模板寫入 FM27 記憶體，這裡是編輯與分析工具。",
-                            "注意：目前游戏内挂钩尚未把这些模板写入 FM27 内存，这里是编辑与分析工具。",
-                            "Note: the in-game hook does not write these templates into FM27's memory yet – this is an editing and analysis tool.",
-                            "참고: 아직 게임 내 후크가 이 템플릿을 FM27 메모리에 쓰지 않습니다. 편집·분석 도구입니다.",
-                            "注意：現時点ではゲーム内フックがこのテンプレートを FM27 のメモリへ書き込みません。編集・分析用のツールです。",
-                        ).to_owned(), tok::WARN)),
+                        ).to_owned(), tok::MUTED)),
                 )
                 .into_any_element();
         };

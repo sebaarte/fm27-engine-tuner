@@ -171,6 +171,12 @@ La table est un vecteur de **1 172 gabarits** situé à `REGENERATION_MANAGER + 
 
 Export complet : `fm27-gabarits-newgens.csv` (rôle, catégorie, zone, taille, poids, groupe dominant, 54 multiplicateurs nommés).
 
+#### Vérification runtime en lecture seule
+
+Sur le build FM27 vérifié, le vecteur actif contient 1 172 pointeurs uniques. Dans l’ordre du CSV, les poids, zones, catégories, classes de taille et 54 multiplicateurs correspondent aux données vanilla ; l’écart maximal des flottants est inférieur à 0,0005, dû à l’arrondi à trois décimales du CSV. Chaque masque de rôle lu ne contient qu’un bit ; la correspondance de tous ces bits avec les noms du CSV n’a pas été vérifiée dans cette comparaison.
+
+La lecture n’a effectué aucune écriture et le vecteur est resté stable. `capacity_end == end` : il n’existe donc aucune capacité de pointeurs libre. L’intégration ne redimensionne pas ce vecteur : le wrapper vérifié lit une table de remplacement privée, et copie ses résultats dans les buffers du jeu avant de retourner. Les contrôles de version et de table s’effectuent avant toute substitution. Les constantes et le groupe choisi manuellement restent propres à la simulation de l’éditeur.
+
 ### 5.2 Sélection (`0x031FA460`, S)
 
 1. **Catégories éligibles** (`0x01B8C910`) : toutes les catégories des postes **≥ 15** du joueur. Les catégories sont : 0 GK, 1 DL/DR, 2 DC, 3 DM, 4 MC, 5 ML/MR, 6 AMC, 7 AML/AMR, 8 ST, 9 WBL/WBR.

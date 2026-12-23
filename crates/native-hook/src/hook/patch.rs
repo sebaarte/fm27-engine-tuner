@@ -124,6 +124,36 @@ pub(crate) unsafe fn install_vtable_slot_hook(
     Ok(())
 }
 
+/// # Safety
+/// The slot and replacement must satisfy the same ABI contract as `install_vtable_slot_hook`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) unsafe fn install_exclusive_vtable_slot(
+    slot_addr: usize,
+    original: usize,
+    replacement: usize,
+    enabled: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    if slot_addr % align_of::<AtomicUsize>() != 0
+        || !memory::is_range_readable(slot_addr, size_of::<AtomicUsize>())
+        || !memory::is_address_executable(original)
+        || !memory::is_address_executable(replacement)
+    {
+        return Err("invalid exclusive vtable hook target".into());
+    }
+    let restore = unsafe { writable_slot(slot_addr, "Newgens vtable slot") }?;
+    let slot = unsafe { &*(slot_addr as *const AtomicUsize) };
+    let result = slot.compare_exchange(original, replacement, Ordering::AcqRel, Ordering::Acquire);
+    if !restore() {
+        if result.is_ok() {
+            let _ = slot.compare_exchange(replacement, original, Ordering::AcqRel, Ordering::Acquire);
+        }
+        return Err("could not restore Newgens vtable page protection".into());
+    }
+    result.map_err(|owner| format!("Newgens vtable slot already owned by {owner:#x}"))?;
+    enabled.store(true, Ordering::Release);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

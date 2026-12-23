@@ -260,7 +260,10 @@ impl NewgenDesk {
     }
 
     fn next_id(&self) -> u32 {
-        self.templates.iter().chain(&self.vanilla).map(|t| t.id + 1).max().unwrap_or(0).max(10_000)
+        let ids: std::collections::HashSet<_> = self.templates.iter().chain(&self.vanilla).map(|t| t.id).collect();
+        ids.iter().copied().max().and_then(|id| id.checked_add(1))
+            .map(|id| id.max(10_000))
+            .unwrap_or_else(|| (10_000..).find(|id| !ids.contains(id)).expect("available template ID"))
     }
 
     /// Duplicates `id` (or a template matching the filters) into a new row and selects it.
@@ -418,6 +421,22 @@ impl NewgenDesk {
 
     pub fn export_csv(&self, path: &Path, lang: Lang) -> Result<(), String> {
         write_atomic(path, &serialize_templates_csv(&self.templates, lang))
+    }
+
+    pub fn deploy_templates(&self, plugin_dir: &Path, lang: Lang) -> Result<PathBuf, String> {
+        use fm27_tuner_core::newgen::{DEPLOYED_NEWGEN_TEMPLATES_FILE, parse_deployed_templates_csv};
+        let hook_path = plugin_dir.join(crate::packager::FILE_NATIVE_DLL);
+        let hook = fs::read(&hook_path).map_err(|e| format!("{}: {e}", hook_path.display()))?;
+        let exports = crate::pe_exports::hook_export_names(&hook)
+            .map_err(|e| format!("{}: {e}", hook_path.display()))?;
+        if !exports.iter().any(|n| n == "fm27_hook_newgen_templates_version") {
+            return Err("Update the installed FM27 Engine Tuner plugin before deploying Newgens templates.".into());
+        }
+        let text = serialize_templates_csv(&self.templates, lang);
+        parse_deployed_templates_csv(&text)?;
+        let path = plugin_dir.join(DEPLOYED_NEWGEN_TEMPLATES_FILE);
+        write_atomic(&path, &text)?;
+        Ok(path)
     }
 
     /// Replaces the table with a CSV file (undoable).

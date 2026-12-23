@@ -16,6 +16,9 @@ pub const WEIGHT_MAX: u32 = 100_000;
 
 /// Vanilla FM27 27.2.1 template table exported from the running game (1 172 entries).
 pub const VANILLA_TEMPLATES_CSV: &str = include_str!("../data/newgen_templates_fm27_27_2_1.csv");
+pub const DEPLOYED_NEWGEN_TEMPLATES_FILE: &str = "newgen_templates.csv";
+pub const MAX_DEPLOYED_NEWGEN_TEMPLATES: usize = 4096;
+pub const MAX_DEPLOYED_NEWGEN_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Position category byte at template `+0x124`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,6 +143,25 @@ fn parse_num(raw: &str) -> Option<f64> {
 ///
 /// Columns are matched by header name, so order is free; decimals may use `,` or `.`.
 pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
+    parse_templates(text, false)
+}
+
+/// Rejects malformed deployment data instead of repairing IDs or clamping values.
+pub fn parse_deployed_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
+    if text.len() as u64 > MAX_DEPLOYED_NEWGEN_BYTES {
+        return Err("Newgens deployment exceeds the file size limit".into());
+    }
+    let templates = parse_templates(text, true)?;
+    let vanilla = vanilla_templates();
+    for t in &templates {
+        if !vanilla.iter().any(|v| v.category == t.category && v.role == t.role) {
+            return Err(format!("template #{}: unsupported role {} for {}", t.id, t.role, t.category.code()));
+        }
+    }
+    Ok(templates)
+}
+
+fn parse_templates(text: &str, strict: bool) -> Result<Vec<NewgenTemplate>, String> {
     let text = text.trim_start_matches('\u{feff}');
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header: Vec<String> = lines
@@ -154,11 +176,17 @@ pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
         (need("role")?, need("categorie")?, need("region")?, need("classe_taille")?, need("poids")?);
     let c_group = col("groupe_dominant");
     let c_id = col("n");
+    if strict && c_id.is_none() {
+        return Err("missing column `n`".into());
+    }
     let c_name = col("nom");
     let mut attr_cols = [usize::MAX; NEWGEN_ATTR_COUNT];
     for (idx, h) in header.iter().enumerate() {
         let Some((num, _)) = h.split_once('_') else { continue };
         if let Some(slot) = num.trim().parse::<i32>().ok().and_then(attr_slot) {
+            if strict && attr_cols[slot] != usize::MAX {
+                return Err(format!("duplicate multiplier column #{num}"));
+            }
             attr_cols[slot] = idx;
         }
     }
@@ -168,6 +196,9 @@ pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
     let mut out = Vec::new();
     let mut next_id = 0u32;
     for (line_no, line) in lines.enumerate() {
+        if strict && line_no >= MAX_DEPLOYED_NEWGEN_TEMPLATES {
+            return Err(format!("Newgens deployment exceeds {MAX_DEPLOYED_NEWGEN_TEMPLATES} templates"));
+        }
         let cells: Vec<&str> = line.split(';').collect();
         let row = line_no + 2;
         let cell = |i: usize| cells.get(i).copied().unwrap_or("").trim();
@@ -175,6 +206,9 @@ pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
         let region = cell(c_region).parse::<i32>().map_err(|_| format!("line {row}: invalid region `{}`", cell(c_region)))?;
         let size_class = cell(c_size).parse::<u8>().ok().filter(|s| *s <= 2).ok_or_else(|| format!("line {row}: invalid size class"))?;
         let weight = parse_num(cell(c_weight)).filter(|w| *w >= 0.0).ok_or_else(|| format!("line {row}: invalid weight"))?;
+        if strict && (weight > f64::from(WEIGHT_MAX) || weight.fract() != 0.0) {
+            return Err(format!("line {row}: weight is not an integer in 0..={WEIGHT_MAX}"));
+        }
         let role = cell(c_role);
         if role.is_empty() {
             return Err(format!("line {row}: empty role"));
@@ -182,10 +216,17 @@ pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
         let mut mults = [0f32; NEWGEN_ATTR_COUNT];
         for (slot, &c) in attr_cols.iter().enumerate() {
             let v = parse_num(cell(c)).ok_or_else(|| format!("line {row}: invalid multiplier #{}", slot as i32 + NEWGEN_ATTR_FIRST))?;
+            if strict && !(f64::from(MULT_MIN)..=f64::from(MULT_MAX)).contains(&v) {
+                return Err(format!("line {row}: multiplier #{} out of range", slot as i32 + NEWGEN_ATTR_FIRST));
+            }
             mults[slot] = (v as f32).clamp(MULT_MIN, MULT_MAX);
         }
-        let id = c_id.and_then(|c| cell(c).parse::<u32>().ok()).unwrap_or(next_id);
-        next_id = next_id.max(id + 1);
+        let parsed_id = c_id.and_then(|c| cell(c).parse::<u32>().ok());
+        if strict && parsed_id.is_none() {
+            return Err(format!("line {row}: invalid template ID"));
+        }
+        let id = parsed_id.unwrap_or(next_id);
+        next_id = next_id.max(id.saturating_add(1));
         out.push(NewgenTemplate {
             id,
             role: role.to_owned(),
@@ -199,12 +240,19 @@ pub fn parse_templates_csv(text: &str) -> Result<Vec<NewgenTemplate>, String> {
         });
     }
     let mut seen = std::collections::HashSet::new();
-    let mut fresh = out.iter().map(|t| t.id).max().map_or(0, |m| m + 1);
+    let out_ids: std::collections::HashSet<_> = out.iter().map(|t| t.id).collect();
+    let mut fresh = out.iter().map(|t| t.id).max().map_or(0, |m| m.wrapping_add(1));
     for t in &mut out {
         if !seen.insert(t.id) {
+            if strict {
+                return Err(format!("duplicate template ID #{}", t.id));
+            }
+            while out_ids.contains(&fresh) || seen.contains(&fresh) {
+                fresh = fresh.wrapping_add(1);
+            }
             t.id = fresh;
             seen.insert(fresh);
-            fresh += 1;
+            fresh = fresh.wrapping_add(1);
         }
     }
     Ok(out)
@@ -707,6 +755,22 @@ mod tests {
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn newgen_deploy_rejects_bad_ids_weights_and_roles_without_repairing() {
+        let mut vanilla = vanilla_templates();
+        vanilla.truncate(2);
+        let csv = |rows: &[NewgenTemplate]| serialize_templates_csv(rows, crate::Lang::En);
+        assert_eq!(parse_deployed_templates_csv(&csv(&vanilla)).unwrap(), vanilla);
+        vanilla[1].id = vanilla[0].id;
+        assert!(parse_deployed_templates_csv(&csv(&vanilla)).unwrap_err().contains("duplicate template ID"));
+        vanilla[1].id = 1;
+        vanilla[1].weight = WEIGHT_MAX + 1;
+        assert!(parse_deployed_templates_csv(&csv(&vanilla)).unwrap_err().contains("weight"));
+        vanilla[1].weight = 1;
+        vanilla[1].role = "UnknownRole".into();
+        assert!(parse_deployed_templates_csv(&csv(&vanilla)).unwrap_err().contains("unsupported role"));
     }
 
     #[test]
