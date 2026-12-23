@@ -103,12 +103,19 @@ All 54 modifiable attributes (`15–68`) behave differently above `100` in FM 27
 
 ### 6. Physical Decline & Natural Fitness (`Ctrl+6`, `aging.cfg`, Windows)
 
-Open the **Aging** tab (`Ctrl+6`), set the two numbers or pick a preset, then **Apply to game**. The curve shows, for each Natural Fitness value (1–20), the share of FM's own physical loss a player keeps: the dashed line is vanilla (100%), the blue area slower decline, the orange area faster decline, and the purple dotted line the file currently deployed when it differs from your edits. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the mod first). The running game reloads them within about 1 s.
+Open **Aging** (`Ctrl+6`), adjust the three settings on the left or pick a preset, then **Apply to game**. The settings are saved to `BepInEx/plugins/FM27EngineTuner/aging.cfg` (deploy the updated mod first). The running game reloads them within about 1 s.
 
 | Setting | Range | Effect |
 |---|---|---|
 | `physical_decline_pct` | `0–300` (default `100`) | Share of the game's own physical loss that is kept. `100` = vanilla, `0` = no physical decline, `200` = twice as fast. |
 | `natural_fitness_influence_pct` | `0–100` (default `0`) | Extra weight of Natural Fitness on that loss, applied **on top of** FM's own Natural Fitness effect. Multiplier = `1 + influence × (10.5 − NF) / 9.5` (NF on the 1–20 scale). At `100`, NF 20 cancels the loss and NF 1 doubles it. |
+| `attribute_level_influence_pct` | `0–100` (default `0`) | **Rating influence**: each attribute declines faster above 10.5 and slower below it. Multiplier = `1 + influence × (rating − 10.5) / 9.5`. Missing in an older file means off. |
+
+The three factors multiply. Each influence is its percentage divided by 100. **By rating** sets the rate to 100%, extra NF influence to 0% and rating influence to 50%. A rating of 20 then loses 1.5 times the baseline amount and a rating of 1 has a factor of 0.5. The tuner recalculates each attribute's factor from its own pre-loss level (raw value divided by five, minimum 1), so the effect changes as it falls.
+
+**Season preview:** Choose a starting rating, fixed Natural Fitness and assumed baseline loss in rating points per season. These inputs only change the preview. The default of 1 point per season is an example, **not a measured FM rate**. The chart compares mean ratings over 10 seasons for your edits, the unmodified baseline and the saved file if different. **Lost** is cumulative loss from the starting rating with your edits.
+
+Each simulated day has an independent chance of a one-unit raw loss (0.2 rating points), set to match the chosen baseline over 365 days before the rating floor. The preview weights every possible rating and stochastic rounding outcome by its probability, updating the level factor after each drop. It models losses only, not a specific player's development or injuries.
 
 How it works:
 - FM27's daily `PERSON_PROGRESSION_MANAGER` handler goes through every person. For anyone whose **Freeze attributes** flag is not set, it calls one per-person progression routine. This is the only gameplay check of that flag.

@@ -37,7 +37,7 @@ const CALL_SITE_SIGNATURE: [Option<u8>; 37] = {
 const CALL_OFFSET_IN_SIGNATURE: usize = 32;
 const MAX_LOGGED_ADJUSTMENTS: u64 = 25;
 
-static PACKED_CFG: AtomicU32 = AtomicU32::new(0x0064_0000);
+static PACKED_CFG: AtomicU32 = AtomicU32::new(AgingConfig::VANILLA.pack());
 static CFG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CFG_MTIME: Mutex<Option<Option<SystemTime>>> = Mutex::new(None);
 static ORIG_PROGRESSION: AtomicUsize = AtomicUsize::new(0);
@@ -83,9 +83,10 @@ pub fn poll_config() {
     let prev = PACKED_CFG.swap(next.pack(), Ordering::Relaxed);
     if prev != next.pack() || mtime.is_some() {
         logger::info(&format!(
-            "Physical decline: {}% of the game's losses, Natural Fitness influence {}%{}",
+            "Physical decline: {}% of the game's losses, Natural Fitness influence {}%, attribute level influence {}%{}",
             next.decline_pct,
             next.nf_influence_pct,
+            next.attribute_influence_pct,
             if next.is_vanilla() { " (vanilla)" } else { "" }
         ));
     }

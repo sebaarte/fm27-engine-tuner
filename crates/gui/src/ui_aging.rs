@@ -1,26 +1,24 @@
 //! Aging workspace (`Ctrl+6`): edits `aging.cfg` (physical decline + Natural Fitness weight),
 //! which the native hook's daily-progression detour hot-reloads about once a second.
 
-use crate::aging_chart::{AgingCurveData, kept_percent_by_nf, render_aging_curve};
+use crate::aging_chart::render_aging_curve;
 use crate::app::{ToastKind, TunerApp};
-use crate::i18n::Lang;
+use crate::i18n::{Lang, attr_name};
 use crate::packager::PLUGIN_DIR_NAME;
 use crate::tokens::{FONT_MONO, c, tok, u};
-use crate::ui_ws_switch::{bench_frame, dossier_frame, rail_context_head, rail_frame};
-use fm27_tuner_core::aging::{MAX_DECLINE_PCT, MAX_NF_INFLUENCE_PCT};
+use crate::ui_kit::StepView;
+use crate::ui_ws_switch::{bench_frame, dossier_frame_w, rail_context_head, rail_frame};
+use fm27_tuner_core::aging::{
+    MAX_ATTRIBUTE_INFLUENCE_PCT, MAX_DECLINE_PCT, MAX_NF_INFLUENCE_PCT, PHYSICAL_ATTR_INDICES, PLAYER_BLOCK_POSITIONS,
+};
 use fm27_tuner_core::{AGING_CFG_FILE_NAME, AgingConfig};
 use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, div, prelude::*};
 use std::path::{Path, PathBuf};
 
 const STEP: u16 = 10;
-const PROBE_CARDS: [u8; 5] = [1, 5, 10, 15, 20];
-const EXAMPLE_LOSS: f64 = 4.0;
 
 pub fn aging_path(game_dir: &Path) -> PathBuf {
-    crate::packager::bepinex_root(game_dir)
-        .join("plugins")
-        .join(PLUGIN_DIR_NAME)
-        .join(AGING_CFG_FILE_NAME)
+    crate::packager::bepinex_root(game_dir).join("plugins").join(PLUGIN_DIR_NAME).join(AGING_CFG_FILE_NAME)
 }
 
 /// `Ok(None)` when the file does not exist (the hook then stays vanilla).
@@ -45,6 +43,14 @@ pub fn write_aging_cfg(path: &Path, cfg: AgingConfig) -> std::io::Result<()> {
 enum Field {
     Decline,
     NfInfluence,
+    AttributeInfluence,
+}
+
+#[derive(Clone, Copy)]
+enum PreviewField {
+    Start,
+    Fitness,
+    Baseline,
 }
 
 #[derive(Clone, Copy)]
@@ -53,17 +59,23 @@ struct Preset {
     cfg: AgingConfig,
 }
 
-const fn preset(names: [&'static str; 5], decline_pct: u16, nf_influence_pct: u16) -> Preset {
-    Preset { names, cfg: AgingConfig { decline_pct, nf_influence_pct } }
+const fn preset(
+    names: [&'static str; 5],
+    decline_pct: u16,
+    nf_influence_pct: u16,
+    attribute_influence_pct: u16,
+) -> Preset {
+    Preset { names, cfg: AgingConfig { decline_pct, nf_influence_pct, attribute_influence_pct } }
 }
 
-const PRESETS: [Preset; 6] = [
-    preset(["原版", "原版", "Vanilla", "기본", "バニラ"], 100, 0),
-    preset(["衰退減半", "衰退减半", "Half decline", "쇠퇴 절반", "衰え半減"], 50, 0),
-    preset(["重視天賦體能", "重视天赋体能", "NF matters", "NF 중시", "NF 重視"], 100, 50),
-    preset(["長青", "长青", "Longevity", "롱런", "長寿"], 60, 50),
-    preset(["嚴苛", "严苛", "Harsh", "가혹", "厳しめ"], 150, 0),
-    preset(["不衰退", "不衰退", "No decline", "쇠퇴 없음", "衰えなし"], 0, 0),
+const PRESETS: [Preset; 7] = [
+    preset(["原版", "原版", "Vanilla", "기본", "バニラ"], 100, 0, 0),
+    preset(["按能力值", "按能力值", "By rating", "능력치별", "能力値別"], 100, 0, 50),
+    preset(["衰退減半", "衰退减半", "Half decline", "쇠퇴 절반", "衰え半減"], 50, 0, 0),
+    preset(["重視天賦體能", "重视天赋体能", "NF matters", "NF 중시", "NF 重視"], 100, 50, 0),
+    preset(["長青", "长青", "Longevity", "롱런", "長寿"], 60, 50, 0),
+    preset(["嚴苛", "严苛", "Harsh", "가혹", "厳しめ"], 150, 0, 0),
+    preset(["不衰退", "不衰退", "No decline", "쇠퇴 없음", "衰えなし"], 0, 0, 0),
 ];
 
 fn pick5(lang: Lang, s: [&'static str; 5]) -> &'static str {
@@ -123,6 +135,7 @@ impl TunerApp {
         let (slot, max) = match field {
             Field::Decline => (&mut self.aging_draft.decline_pct, MAX_DECLINE_PCT),
             Field::NfInfluence => (&mut self.aging_draft.nf_influence_pct, MAX_NF_INFLUENCE_PCT),
+            Field::AttributeInfluence => (&mut self.aging_draft.attribute_influence_pct, MAX_ATTRIBUTE_INFLUENCE_PCT),
         };
         *slot = if up { slot.saturating_add(STEP).min(max) } else { slot.saturating_sub(STEP) };
         cx.notify();
@@ -175,17 +188,38 @@ impl TunerApp {
         let dirty = self.aging_is_dirty();
         let mut detail = match (self.aging_on_disk, active) {
             (Some(cfg), true) => match self.lang {
-                Lang::ZhTw => format!("遊戲中：衰退 {}% · NF 影響 {}%", cfg.decline_pct, cfg.nf_influence_pct),
-                Lang::ZhCn => format!("游戏中：衰退 {}% · NF 影响 {}%", cfg.decline_pct, cfg.nf_influence_pct),
-                Lang::En => format!("In game: decline {}% · NF influence {}%", cfg.decline_pct, cfg.nf_influence_pct),
-                Lang::Ko => format!("게임 적용: 쇠퇴 {}% · NF 영향 {}%", cfg.decline_pct, cfg.nf_influence_pct),
-                Lang::Ja => format!("ゲーム内：衰え {}% · NF 影響 {}%", cfg.decline_pct, cfg.nf_influence_pct),
+                Lang::ZhTw => format!(
+                    "已儲存：衰退 {}% · NF {}% · 能力值 {}%",
+                    cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                ),
+                Lang::ZhCn => format!(
+                    "已保存：衰退 {}% · NF {}% · 能力值 {}%",
+                    cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                ),
+                Lang::En => format!(
+                    "Saved: decline {}% · NF {}% · rating {}%",
+                    cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                ),
+                Lang::Ko => format!(
+                    "저장됨: 쇠퇴 {}% · NF {}% · 능력치 {}%",
+                    cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                ),
+                Lang::Ja => format!(
+                    "保存済み：衰え {}% · NF {}% · 能力値 {}%",
+                    cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                ),
             },
             _ => self.t("原版衰退", "原版衰退", "Vanilla decline", "기본 쇠퇴", "バニラの衰え").to_owned(),
         };
         if dirty {
             detail.push_str(" · ");
-            detail.push_str(self.t("有未套用的變更", "有未应用的更改", "unapplied changes", "미적용 변경", "未適用の変更"));
+            detail.push_str(self.t(
+                "有未套用的變更",
+                "有未应用的更改",
+                "unapplied changes",
+                "미적용 변경",
+                "未適用の変更",
+            ));
         }
         let first = if active { tok::PRIMARY } else { tok::GHOST };
         ([Some(first), dirty.then_some(tok::BOOST)], detail)
@@ -225,6 +259,7 @@ impl TunerApp {
         };
         let fill = f32::from(value) / f32::from(max.max(1));
         div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(u(5.))
@@ -269,50 +304,77 @@ impl TunerApp {
         let draft = self.aging_draft;
         let dirty = self.aging_is_dirty();
         let status = match (self.aging_on_disk, dirty) {
-            (_, true) => self.t("有未套用的變更", "有未应用的更改", "Unapplied changes", "적용되지 않은 변경 사항", "未適用の変更あり"),
-            (None, false) => self.t("未部署 aging.cfg（原版）", "未部署 aging.cfg（原版）", "No aging.cfg deployed (vanilla)", "aging.cfg 없음 (기본값)", "aging.cfg なし（バニラ）"),
-            (Some(_), false) => self.t("與遊戲中的設定一致", "与游戏中的设置一致", "Matches the deployed file", "배포된 파일과 일치", "デプロイ済みファイルと一致"),
+            (_, true) => self.t(
+                "有未套用的變更",
+                "有未应用的更改",
+                "Unapplied changes",
+                "적용되지 않은 변경 사항",
+                "未適用の変更あり",
+            ),
+            (None, false) => self.t(
+                "未部署 aging.cfg（原版）",
+                "未部署 aging.cfg（原版）",
+                "No aging.cfg deployed (vanilla)",
+                "aging.cfg 없음 (기본값)",
+                "aging.cfg なし（バニラ）",
+            ),
+            (Some(_), false) => self.t(
+                "與遊戲中的設定一致",
+                "与游戏中的设置一致",
+                "Matches the deployed file",
+                "배포된 파일과 일치",
+                "デプロイ済みファイルと一致",
+            ),
         };
-        let presets = PRESETS.iter().enumerate().map(|(i, p)| {
-            let cfg = p.cfg;
-            let on = draft == cfg;
-            div()
-                .id(("aging-preset", i))
-                .px(u(8.))
-                .py(u(5.))
-                .rounded(u(6.))
-                .border_1()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(u(6.))
-                .cursor(CursorStyle::PointingHand)
-                .when(on, |d| d.bg(c(tok::PRIMARY_SOFT)).border_color(c(tok::PRIMARY)))
-                .when(!on, |d| d.bg(c(tok::SURFACE)).border_color(c(tok::LINE)).hover(|s| s.border_color(c(tok::PRIMARY))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.aging_draft = cfg;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_size(u(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(if on { tok::PRIMARY } else { tok::INK }))
-                        .child(pick5(self.lang, p.names)),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(u(10.5))
-                        .text_color(c(tok::MUTED))
-                        .child(format!("{}% · NF {}%", cfg.decline_pct, cfg.nf_influence_pct)),
-                )
-        }).collect::<Vec<_>>();
+        let presets = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let cfg = p.cfg;
+                let on = draft == cfg;
+                div()
+                    .id(("aging-preset", i))
+                    .px(u(8.))
+                    .py(u(3.))
+                    .rounded(u(6.))
+                    .border_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(6.))
+                    .cursor(CursorStyle::PointingHand)
+                    .when(on, |d| d.bg(c(tok::PRIMARY_SOFT)).border_color(c(tok::PRIMARY)))
+                    .when(!on, |d| {
+                        d.bg(c(tok::SURFACE)).border_color(c(tok::LINE)).hover(|s| s.border_color(c(tok::PRIMARY)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.aging_draft = cfg;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(u(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(if on { tok::PRIMARY } else { tok::INK }))
+                            .child(pick5(self.lang, p.names)),
+                    )
+                    .child(div().font_family(FONT_MONO).text_size(u(10.5)).text_color(c(tok::MUTED)).child(format!(
+                        "{} · {} · {}",
+                        cfg.decline_pct, cfg.nf_influence_pct, cfg.attribute_influence_pct
+                    )))
+            })
+            .collect::<Vec<_>>();
         let apply_enabled = dirty || self.aging_on_disk.is_none();
         rail_frame()
             .child(rail_context_head(
                 self.t("體能衰退", "体能衰退", "Physical decline", "신체 능력 쇠퇴", "フィジカルの衰え"),
-                self.t("aging.cfg · 熱重載", "aging.cfg · 热重载", "aging.cfg · hot-reloaded", "aging.cfg · 핫 리로드", "aging.cfg · ホットリロード"),
+                self.t(
+                    "aging.cfg · 熱重載",
+                    "aging.cfg · 热重载",
+                    "aging.cfg · hot-reloaded",
+                    "aging.cfg · 핫 리로드",
+                    "aging.cfg · ホットリロード",
+                ),
             ))
             .child(
                 div()
@@ -324,7 +386,7 @@ impl TunerApp {
                     .pb(u(12.))
                     .flex()
                     .flex_col()
-                    .gap(u(14.))
+                    .gap(u(10.))
                     .child(self.render_aging_stepper(
                         "aging-decline",
                         Field::Decline,
@@ -333,11 +395,11 @@ impl TunerApp {
                         (
                             self.t("衰退幅度", "衰退幅度", "Decline rate", "쇠퇴 속도", "衰えの速さ"),
                             self.t(
-                                "保留遊戲原本扣減的百分比：100% = 原版，0% = 不再衰退。",
-                                "保留游戏原本扣减的百分比：100% = 原版，0% = 不再衰退。",
-                                "Share of the game's own loss kept: 100% = vanilla, 0% = no decline.",
-                                "게임 원래 감소량 중 유지할 비율: 100% = 기본, 0% = 쇠퇴 없음.",
-                                "ゲーム本来の低下量を残す割合：100% = バニラ、0% = 衰えなし。",
+                                "100% = 原版扣減，0% = 不扣減。",
+                                "100% = 原版扣减，0% = 不扣减。",
+                                "100% = FM’s loss. 0% = no loss.",
+                                "100% = 기본 감소량, 0% = 감소 없음.",
+                                "100% = 元の低下量、0% = 低下なし。",
                             ),
                         ),
                         cx,
@@ -348,62 +410,182 @@ impl TunerApp {
                         draft.nf_influence_pct,
                         MAX_NF_INFLUENCE_PCT,
                         (
-                            self.t("天賦體能影響", "天赋体能影响", "Natural Fitness influence", "타고난 체력 영향", "持久力の素質の影響"),
+                            self.t(
+                                "天賦體能影響",
+                                "天赋体能影响",
+                                "Natural Fitness influence",
+                                "타고난 체력 영향",
+                                "持久力の素質の影響",
+                            ),
                             self.t(
                                 "高 NF 衰退更慢、低 NF 更快。100% 時 NF 20 不再衰退、NF 1 加倍。",
                                 "高 NF 衰退更慢、低 NF 更快。100% 时 NF 20 不再衰退、NF 1 加倍。",
-                                "High NF declines slower, low NF faster. At 100%, NF 20 stops declining and NF 1 doubles.",
+                                "High NF slows all losses. At 100%, NF 20 cancels them and NF 1 doubles them.",
                                 "NF가 높을수록 느리게, 낮을수록 빠르게. 100%면 NF 20은 쇠퇴 없음, NF 1은 두 배.",
                                 "NF が高いほど遅く、低いほど速く。100% で NF 20 は衰えなし、NF 1 は 2 倍。",
                             ),
                         ),
                         cx,
                     ))
+                    .child(self.render_aging_stepper(
+                        "aging-level",
+                        Field::AttributeInfluence,
+                        draft.attribute_influence_pct,
+                        MAX_ATTRIBUTE_INFLUENCE_PCT,
+                        (
+                            self.t("能力值影響", "能力值影响", "Rating influence", "능력치 영향", "能力値の影響"),
+                            self.t(
+                                "每項屬性分別計算。高於 10.5 加速，低於則減緩。0% 關閉。",
+                                "每项属性分别计算。高于 10.5 加速，低于则减缓。0% 关闭。",
+                                "Faster above 10.5, slower below it. 0% turns this off.",
+                                "각 능력치가 10.5보다 높으면 더 빠르게, 낮으면 더 느리게 감소합니다. 0%는 꺼짐입니다.",
+                                "各能力値が 10.5 より高いと速く、低いと遅く低下します。0% で無効。",
+                            ),
+                        ),
+                        cx,
+                    ))
                     .child(
-                        section(self.t("預設", "预设", "Presets", "프리셋", "プリセット"))
-                            .child(div().flex().flex_col().gap(u(4.)).children(presets)),
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_size(u(12.)).font_weight(FontWeight::SEMIBOLD).child(self.t(
+                                        "預設",
+                                        "预设",
+                                        "Presets",
+                                        "프리셋",
+                                        "プリセット",
+                                    )))
+                                    .child(body(self.t(
+                                        "衰退 · NF · 能力值 (%)",
+                                        "衰退 · NF · 能力值 (%)",
+                                        "Decline · NF · Rating (%)",
+                                        "쇠퇴 · NF · 능력치 (%)",
+                                        "衰え · NF · 能力値 (%)",
+                                    ))),
+                            )
+                            .children(presets),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .p(u(12.))
+                    .border_t_1()
+                    .border_color(c(tok::LINE))
+                    .flex()
+                    .flex_col()
+                    .gap(u(6.))
+                    .child(
+                        div()
+                            .text_size(u(10.5))
+                            .text_color(c(if dirty { tok::BOOST_INK } else { tok::MUTED }))
+                            .child(status),
+                    )
+                    .children(
+                        self.aging_read_error
+                            .clone()
+                            .map(|e| div().text_size(u(10.5)).text_color(c(tok::ERR)).child(e)),
                     )
                     .child(
                         div()
+                            .id("aging-apply")
+                            .h(u(32.))
+                            .rounded(u(7.))
                             .flex()
-                            .flex_col()
-                            .gap(u(6.))
-                            .child(
-                                div()
-                                    .text_size(u(10.5))
-                                    .text_color(c(if dirty { tok::BOOST_INK } else { tok::MUTED }))
-                                    .child(status),
-                            )
-                            .children(self.aging_read_error.clone().map(|e| div().text_size(u(10.5)).text_color(c(tok::ERR)).child(e)))
-                            .child(
-                                div()
-                                    .id("aging-apply")
-                                    .h(u(32.))
-                                    .rounded(u(7.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(u(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(apply_enabled, |d| {
-                                        d.bg(c(tok::PRIMARY))
-                                            .text_color(c(tok::PRIMARY_INK))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .hover(|s| s.bg(c(tok::PRIMARY_HOVER)))
-                                            .on_click(cx.listener(|this, _, _, cx| this.action_apply_aging(cx)))
-                                    })
-                                    .when(!apply_enabled, |d| d.bg(c(tok::FILL)).text_color(c(tok::GHOST)))
-                                    .child(self.t("套用到遊戲", "应用到游戏", "Apply to game", "게임에 적용", "ゲームに適用")),
-                            ),
+                            .items_center()
+                            .justify_center()
+                            .text_size(u(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(apply_enabled, |d| {
+                                d.bg(c(tok::PRIMARY))
+                                    .text_color(c(tok::PRIMARY_INK))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(c(tok::PRIMARY_HOVER)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.action_apply_aging(cx)))
+                            })
+                            .when(!apply_enabled, |d| d.bg(c(tok::FILL)).text_color(c(tok::GHOST)))
+                            .child(self.t("套用到遊戲", "应用到游戏", "Apply to game", "게임에 적용", "ゲームに適用")),
                     ),
             )
             .into_any_element()
     }
 
-    pub(crate) fn render_aging_bench(&self, cx: &mut Context<Self>) -> AnyElement {
-        let draft_pts = kept_percent_by_nf(self.aging_draft);
-        let deployed = self.aging_on_disk.map(kept_percent_by_nf);
-        let probe = self.aging_probe_nf.clamp(1, 20);
+    fn render_aging_input(&self, field: PreviewField, cx: &mut Context<Self>) -> Div {
+        let sample = self.aging_preview.scenario;
+        let (id, label, value, min, max) = match field {
+            PreviewField::Start => (
+                "aging-start",
+                self.t("初始能力值", "初始能力值", "Starting rating", "시작 능력치", "初期能力値"),
+                sample.start,
+                1,
+                20,
+            ),
+            PreviewField::Fitness => (
+                "aging-fitness",
+                self.t("天賦體能 (NF)", "天赋体能 (NF)", "Natural Fitness", "타고난 체력", "基礎体力 (NF)"),
+                sample.fitness,
+                1,
+                20,
+            ),
+            PreviewField::Baseline => (
+                "aging-baseline",
+                self.t(
+                    "每季基準扣減（點）",
+                    "每季基准扣减（点）",
+                    "Baseline loss / season (pts)",
+                    "시즌당 기준 감소량 (점)",
+                    "基準低下量 (点/シーズン)",
+                ),
+                sample.loss_tenths,
+                0,
+                30,
+            ),
+        };
+        let view = StepView {
+            id: id.into(),
+            text: match field {
+                PreviewField::Baseline => format!("{:.1}", f64::from(value) / 10.0),
+                _ => value.to_string(),
+            },
+            placeholder: false,
+            editing: false,
+            typable: false,
+            selected: false,
+            changed: false,
+            error: false,
+            can_down: value > min,
+            can_up: value < max,
+        };
+        let step = move |delta: i8| {
+            move |this: &mut Self, _: &gpui::MouseDownEvent, _: &mut gpui::Window, cx: &mut Context<Self>| {
+                let sample = &mut this.aging_preview.scenario;
+                let slot = match field {
+                    PreviewField::Start => &mut sample.start,
+                    PreviewField::Fitness => &mut sample.fitness,
+                    PreviewField::Baseline => &mut sample.loss_tenths,
+                };
+                *slot = slot.saturating_add_signed(delta).clamp(min, max);
+                cx.notify();
+            }
+        };
+        div().flex_1().min_w_0().flex().flex_col().gap(u(4.)).child(body(label)).child(self.render_step_field(
+            view,
+            step(-1),
+            step(1),
+            |_, _, _, _| {},
+            cx,
+        ))
+    }
+
+    pub(crate) fn render_aging_bench(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let curves = self.aging_preview.curves(self.aging_draft, self.aging_on_disk);
         let legend = |color: u32, dashed: bool, label: &'static str| {
             div()
                 .flex()
@@ -426,55 +608,6 @@ impl TunerApp {
                 .child(div().w(u(12.)).h(u(10.)).rounded(u(2.)).bg(crate::tokens::ca(color)))
                 .child(div().text_size(u(11.)).text_color(c(tok::MUTED)).child(label))
         };
-        let show_deployed = deployed.is_some_and(|d| d != draft_pts);
-        let cards = PROBE_CARDS.iter().map(|&nf| {
-            let pct = draft_pts[usize::from(nf) - 1];
-            let on = nf == probe;
-            let (tag, tint) = if pct < 0.5 {
-                (self.t("不衰退", "不衰退", "No decline", "쇠퇴 없음", "衰えなし"), tok::NERF_INK)
-            } else if (pct - 100.0).abs() < 0.5 {
-                (self.t("原版", "原版", "Vanilla", "기본", "バニラ"), tok::MUTED)
-            } else if pct < 100.0 {
-                (self.t("較慢", "较慢", "Slower", "느림", "遅い"), tok::NERF_INK)
-            } else {
-                (self.t("較快", "较快", "Faster", "빠름", "速い"), tok::BOOST_INK)
-            };
-            div()
-                .id(("aging-probe", usize::from(nf)))
-                .flex_1()
-                .min_w_0()
-                .p(u(8.))
-                .rounded(u(8.))
-                .border_1()
-                .flex()
-                .flex_col()
-                .gap(u(2.))
-                .cursor(CursorStyle::PointingHand)
-                .when(on, |d| d.bg(c(tok::PRIMARY_SOFT)).border_color(c(tok::PRIMARY)))
-                .when(!on, |d| d.bg(c(tok::SURFACE)).border_color(c(tok::LINE)).hover(|s| s.border_color(c(tok::PRIMARY))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.aging_probe_nf = nf;
-                    cx.notify();
-                }))
-                .child(div().text_size(u(10.5)).text_color(c(tok::MUTED)).child(format!("NF {nf}")))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(u(16.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(tok::INK))
-                        .child(format!("{pct:.0}%")),
-                )
-                .child(div().text_size(u(10.5)).font_weight(FontWeight::MEDIUM).text_color(c(tint)).child(tag))
-        });
-        let probe_loss = EXAMPLE_LOSS * draft_pts[usize::from(probe) - 1] / 100.0;
-        let example = match self.lang {
-            Lang::ZhTw => format!("範例：原版扣 {EXAMPLE_LOSS:.0} 點時，NF {probe} 的球員平均扣 {probe_loss:.1} 點。"),
-            Lang::ZhCn => format!("示例：原版扣 {EXAMPLE_LOSS:.0} 点时，NF {probe} 的球员平均扣 {probe_loss:.1} 点。"),
-            Lang::En => format!("Example: when vanilla removes {EXAMPLE_LOSS:.0} points, an NF {probe} player loses {probe_loss:.1} on average."),
-            Lang::Ko => format!("예: 기본 게임에서 {EXAMPLE_LOSS:.0}점이 깎이면 NF {probe} 선수는 평균 {probe_loss:.1}점 감소합니다."),
-            Lang::Ja => format!("例：バニラで {EXAMPLE_LOSS:.0} 下がる場合、NF {probe} の選手は平均 {probe_loss:.1} 下がります。"),
-        };
         bench_frame()
             .child(
                 div()
@@ -483,68 +616,72 @@ impl TunerApp {
                     .gap(u(2.))
                     .child(
                         div().text_size(u(15.)).font_weight(FontWeight::BOLD).text_color(c(tok::INK)).child(self.t(
-                            "體能衰退曲線",
-                            "体能衰退曲线",
-                            "Physical decline curve",
-                            "신체 쇠퇴 곡선",
-                            "フィジカル衰えカーブ",
+                            "10 個賽季的平均能力值（1–20）",
+                            "10 个赛季的平均能力值（1–20）",
+                            "Mean physical rating over 10 seasons (1–20)",
+                            "10시즌 동안의 평균 신체 능력치 (1–20)",
+                            "10 シーズンの平均フィジカル能力値（1–20）",
                         )),
                     )
                     .child(body(self.t(
-                        "每位球員保留多少遊戲原本的體能扣減，依天賦體能 (1–20) 而定。",
-                        "每位球员保留多少游戏原本的体能扣减，依天赋体能 (1–20) 而定。",
-                        "How much of the game's own physical loss each player keeps, by Natural Fitness (1–20).",
-                        "타고난 체력(1–20)에 따라 게임 원래 신체 능력 감소량 중 얼마가 유지되는지 보여 줍니다.",
-                        "持久力の素質 (1–20) ごとに、ゲーム本来のフィジカル低下をどれだけ残すかを示します。",
+                        "以下數值僅供預覽。每季基準扣減是你的假設，並非 FM 實測值。",
+                        "以下数值仅供预览。每季基准扣减是你的假设，并非 FM 实测值。",
+                        "Preview only. The baseline is your estimate of a season’s loss, not a rate measured in FM.",
+                        "아래 값은 미리보기 전용입니다. 시즌당 기준 감소량은 FM 실측값이 아닌 가정입니다.",
+                        "以下はプレビュー専用です。シーズンごとの基準低下量は仮定であり、FM の実測値ではありません。",
                     ))),
+            )
+            .child(
+                div().flex().items_end().gap(u(12.))
+                    .child(self.render_aging_input(PreviewField::Start, cx))
+                    .child(self.render_aging_input(PreviewField::Fitness, cx))
+                    .child(self.render_aging_input(PreviewField::Baseline, cx)),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(u(14.))
-                    .child(legend(tok::PRIMARY, false, self.t("目前設定", "当前设置", "Current settings", "현재 설정", "現在の設定")))
-                    .child(legend(tok::GHOST_INK, true, self.t("原版", "原版", "Vanilla", "기본", "バニラ")))
-                    .when(show_deployed, |d| {
-                        d.child(legend(tok::ROLL, true, self.t("遊戲中", "游戏中", "In game", "게임 적용 중", "ゲーム内")))
+                    .gap(u(12.))
+                    .child(legend(tok::PRIMARY, false, self.t("調整後", "调整后", "Tuned", "조정 후", "調整後")))
+                    .child(legend(tok::GHOST_INK, true, self.t("基準", "基准", "Baseline", "기준", "基準")))
+                    .when(curves.saved.is_some(), |d| {
+                        d.child(legend(tok::ROLL, true, self.t("已儲存", "已保存", "Saved", "저장됨", "保存済み")))
                     })
-                    .child(swatch(tok::NERF_AREA_A, self.t("衰退較慢", "衰退较慢", "Slower decline", "쇠퇴 느림", "衰えが遅い")))
-                    .child(swatch(tok::BOOST_AREA_A, self.t("衰退較快", "衰退较快", "Faster decline", "쇠퇴 빠름", "衰えが速い"))),
+                    .child(swatch(tok::NERF_AREA_A, self.t("高於基準", "高于基准", "Above baseline", "기준보다 높음", "基準より高い")))
+                    .child(swatch(tok::BOOST_AREA_A, self.t("低於基準", "低于基准", "Below baseline", "기준보다 낮음", "基準より低い"))),
             )
             .child(
                 div()
                     .flex_1()
-                    .min_h(u(220.))
+                    .min_h(u(270.))
                     .rounded(u(10.))
                     .border_1()
                     .border_color(c(tok::LINE))
                     .overflow_hidden()
-                    .child(render_aging_curve(AgingCurveData {
-                        draft: draft_pts,
-                        deployed,
-                        probe_nf: probe,
-                        lang: self.lang,
-                    })),
+                    .child(render_aging_curve(curves, self.lang)),
             )
-            .child(div().flex().gap(u(8.)).children(cards))
-            .child(body(example))
+            .child(body(self.t(
+                "「累計下降」是調整後的平均能力值相對於初始值的總降幅。預覽中的 NF 固定不變。",
+                "「累计下降」是调整后的平均能力值相对于初始值的总降幅。预览中的 NF 固定不变。",
+                "Lost shows the total points lost from the starting rating with your settings. Natural Fitness stays fixed in this preview.",
+                "누적 감소는 조정 후 시작 능력치에서 잃은 평균 점수입니다. 미리보기에서 타고난 체력은 고정됩니다.",
+                "累計低下は調整後に初期能力値から失った点数の平均です。プレビューでは基礎体力を固定します。",
+            )))
             .into_any_element()
     }
 
     pub(crate) fn render_aging_dossier(&self) -> AnyElement {
-        let chips = ["Acceleration", "Strength", "Stamina", "Pace", "Jumping Reach", "Balance", "Agility", "Natural Fitness"]
-            .into_iter()
-            .map(|name| {
-                div()
-                    .px(u(6.))
-                    .py(u(2.))
-                    .rounded(u(5.))
-                    .bg(c(tok::FILL))
-                    .text_size(u(10.5))
-                    .text_color(c(tok::INK))
-                    .child(name)
-            });
-        dossier_frame()
+        let chips = PHYSICAL_ATTR_INDICES.into_iter().map(|index| {
+            div()
+                .px(u(6.))
+                .py(u(2.))
+                .rounded(u(5.))
+                .bg(c(tok::FILL))
+                .text_size(u(10.5))
+                .text_color(c(tok::INK))
+                .child(attr_name((PLAYER_BLOCK_POSITIONS + index) as i32, self.lang))
+        });
+        dossier_frame_w(336.)
             .child(
                 div()
                     .id("aging-dossier-scroll")
@@ -555,6 +692,13 @@ impl TunerApp {
                     .flex()
                     .flex_col()
                     .gap(u(16.))
+                    .child(section(self.t("如何解讀平均值", "如何解读平均值", "Reading the averages", "평균값 읽기", "平均値の見方")).child(body(self.t(
+                        "比較同一項屬性在相同條件下的走勢。每季 365 天，每天有機會損失 0.2 點。曲線按機率加權所有可能的扣減與取整結果，不包含成長。",
+                        "比较同一项属性在相同条件下的走势。每季 365 天，每天有机会损失 0.2 点。曲线按概率加权所有可能的扣减与取整结果，不包含成长。",
+                        "All lines start with the same attribute. Each day of a 365-day season has a chance of a 0.2-point baseline loss. The chart averages all possible losses and rounding outcomes, without gains.",
+                        "같은 능력치로 시작해 시즌당 365일 동안 매일 0.2점이 감소할 가능성을 가정합니다. 상승을 제외하고 감소와 반올림 결과를 확률에 따라 평균합니다.",
+                        "同じ能力値から始め、1 シーズン 365 日、毎日 0.2 点低下する可能性を仮定します。成長は含めず、低下と丸めの結果を確率で加重平均します。",
+                    ))))
                     .child(section(self.t("運作方式", "运作方式", "How it works", "작동 방식", "仕組み")).child(body(self.t(
                         "FM 每天對每位未凍結屬性的球員執行一次成長計算。外掛在計算前後讀取球員屬性，只依你的設定縮放體能屬性的下降。成長、技術、心理屬性以及 CA/PA 都不受影響。",
                         "FM 每天对每位未冻结属性的球员执行一次成长计算。插件在计算前后读取球员属性，只按你的设置缩放体能属性的下降。成长、技术、心理属性以及 CA/PA 都不受影响。",
@@ -567,14 +711,13 @@ impl TunerApp {
                             .child(div().flex().flex_wrap().gap(u(4.)).children(chips)),
                     )
                     .child(
-                        section(self.t("公式", "公式", "Formula", "공식", "計算式"))
-                            .child(mono("kept = decline × (1 + influence × (10.5 − NF) / 9.5)"))
+                        section(self.t("能力值影響", "能力值影响", "Rating influence", "능력치 영향", "能力値の影響"))
                             .child(body(self.t(
-                                "小數部分以隨機取整，平均值與曲線一致。天賦體能的原版效果仍然存在，此設定是額外疊加。",
-                                "小数部分随机取整，平均值与曲线一致。天赋体能的原版效果仍然存在，此设置是额外叠加。",
-                                "Fractions are rounded randomly so the average matches the curve. FM's own Natural Fitness effect still applies; this is an extra layer on top.",
-                                "소수점은 무작위로 반올림되어 평균이 곡선과 일치합니다. 타고난 체력의 기본 효과는 그대로이며 이 설정은 그 위에 추가됩니다.",
-                                "端数はランダムに丸められ、平均はカーブと一致します。持久力の素質の本来の効果は残り、この設定はその上に追加されます。",
+                                "設為 50% 時，能力值 20 的扣減增加一半，能力值 1 的扣減減半。每次依下降前的能力值重新計算，與衰退幅度和額外 NF 影響相乘。",
+                                "设为 50% 时，能力值 20 的扣减增加一半，能力值 1 的扣减减半。每次依下降前的能力值重新计算，与衰退幅度和额外 NF 影响相乘。",
+                                "At 50% influence, the multiplier ranges from 0.5 at rating 1 to 1.5 at rating 20. It combines with the decline rate and extra NF effect. Each drop uses the rating just before it.",
+                                "영향이 50%일 때 능력치 20은 감소량이 1.5배, 1은 절반입니다. 매번 감소 직전의 능력치로 계산한 배율을 쇠퇴 속도와 추가 NF 효과에 곱합니다.",
+                                "影響が 50% の場合、能力値 20 では低下量が 1.5 倍、1 では半分です。低下直前の能力値で毎回倍率を計算し、衰えの速さと追加の NF 効果に掛けます。",
                             ))),
                     )
                     .child(
@@ -586,7 +729,7 @@ impl TunerApp {
                                 "테스트 세이브에서 며칠 진행한 뒤 FM27EngineTuner.log를 확인하세요:",
                                 "テスト用セーブで数日進めてから FM27EngineTuner.log を確認してください：",
                             )))
-                            .child(mono("Physical decline hook installed …\nPhysical decline: 60% … influence 50%\nPhysical decline rescaled … Pac 71->70 (game 69)")),
+                            .child(mono("Physical decline hook installed …\nPhysical decline: …\nPhysical decline rescaled …")),
                     )
                     .child(section(self.t("限制", "限制", "Limits", "제한", "制限")).child(body(self.t(
                         "僅限 Windows。只調整每日成長流程中的下降；其他流程（若有）造成的下降不受影響。",
@@ -611,7 +754,7 @@ mod tests {
         let path = dir.join(AGING_CFG_FILE_NAME);
         let _ = std::fs::remove_file(&path);
         assert_eq!(read_aging_cfg(&path), Ok(None));
-        let cfg = AgingConfig { decline_pct: 40, nf_influence_pct: 70 };
+        let cfg = AgingConfig { decline_pct: 40, nf_influence_pct: 70, attribute_influence_pct: 50 };
         write_aging_cfg(&path, cfg).unwrap();
         assert_eq!(read_aging_cfg(&path), Ok(Some(cfg)));
         assert!(!path.with_extension("cfg.tmp").exists());
