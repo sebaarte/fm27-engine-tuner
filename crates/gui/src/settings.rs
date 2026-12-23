@@ -92,6 +92,12 @@ pub fn default_settings_path() -> PathBuf { default_appdata_file("settings.json"
 /// Default sandbox patch draft path: `%APPDATA%\FM27EngineTuner\sandbox.json`.
 pub fn default_sandbox_path() -> PathBuf { default_appdata_file("sandbox.json", "fm27-engine-tuner-sandbox.json") }
 
+/// Default newgen template table path: `%APPDATA%\FM27EngineTuner\newgen_templates.csv`.
+pub fn default_newgen_templates_path() -> PathBuf { default_appdata_file("newgen_templates.csv", "fm27-engine-tuner-newgen_templates.csv") }
+
+/// Default newgen generator constants path: `%APPDATA%\FM27EngineTuner\newgen_params.cfg`.
+pub fn default_newgen_params_path() -> PathBuf { default_appdata_file("newgen_params.cfg", "fm27-engine-tuner-newgen_params.cfg") }
+
 /// Loads `AppSettings` from `path`, defaulting to `LangPref::Auto` if missing or invalid.
 pub fn load_settings_from_path(path: &Path) -> AppSettings {
     fs::read_to_string(path).map_or_else(|_| AppSettings::default(), |t| parse_settings_json(&t))

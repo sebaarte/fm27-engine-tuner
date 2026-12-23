@@ -21,6 +21,8 @@ use macos_mem as memory;
 #[cfg(windows)]
 use win32 as memory;
 pub mod match_cache;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod newgen_runtime;
 pub mod panel_api;
 pub mod panel_codec;
 pub mod panel_json;
@@ -33,6 +35,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use hot_reload::{HotConfig, HotHeroConfig};
+
+/// Signals startup support for the deployed Newgens template CSV.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn fm27_hook_newgen_templates_version() -> u32 {
+    1
+}
 
 /// Return codes for [`fm27_hook_start`].
 pub const HOOK_START_OK: i32 = 0;
@@ -290,6 +299,10 @@ fn install_hooks(
     install_builder(&target)?;
     if hook::is_disabled() {
         return Ok(None);
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Err(reason) = newgen_runtime::install(target.module_base, cache_path) {
+        logger::warn(&format!("Newgens: keeping vanilla generation: {reason}"));
     }
     if ext_supported {
         #[cfg(windows)]

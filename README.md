@@ -129,6 +129,17 @@ The log shows `Physical decline hook installed …` when the game starts, `Physi
 
 ---
 
+### 7. Newgen Generation Editor (`Ctrl+7`)
+
+Edit the newgen generator data decoded in [`docs/newgen-mechanism.fr.md`](docs/newgen-mechanism.fr.md):
+- **Templates**: the 1,172 role templates read from FM27 27.2.1 (role, position category, zone, height class, dominant attribute group, draw weight, 54 attribute multipliers). Filter by position / zone / height, see the live role mix, edit, duplicate, add or delete templates, and give them names. Every template also gets a readable generated name such as *Technical Winger – Speedster*.
+- **Probability distributions**: secondary-position cascades (AMR / AML), strong-foot chances, the roles that swap feet (inverted wingers / full-backs), weak-foot constants with an exact rating preview, height classes and later retouches — with the resulting left-footed AMR table recomputed live.
+- **Storage**: `Save` writes `%APPDATA%\FM27EngineTuner\newgen_templates.csv` and `newgen_params.cfg`; CSV import/export uses the same `;` layout as the original export (plus `nom`, `nom_auto`). `Ctrl+Z` / `Ctrl+Y` undo within the tab.
+- **In-game deployment**: on the verified Windows x64 build of FM27 27.2.1, install the updated plugin, then use **Deploy templates** and restart FM27. It writes `newgen_templates.csv` next to `levers.cfg`. The hook uses the deployed rows (including added and removed rows), weights, roles, zones, height classes and multipliers for future generation. A zero-weight row is excluded. Check `FM27EngineTuner.log` for activation or rejection. To restore vanilla, remove the deployed CSV or deploy the vanilla table, then restart FM27.
+- **Preview only**: display names, the manually selected dominant group, and the editable generator constants are not deployed. FM27 derives the actual dominant group from multipliers. Previously generated players are not edited.
+
+---
+
 ## Core Engine Tuning: Attribute Curves & Cross-Attribute Mixing
 
 Vanilla FM27 flattens technical and mental separation through three stacked mechanics:
